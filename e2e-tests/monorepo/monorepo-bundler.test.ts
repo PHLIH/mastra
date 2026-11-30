@@ -5,7 +5,7 @@ import { chmod, mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } fro
 import { tmpdir } from 'os';
 import getPort from 'get-port';
 import { execa, execaNode } from 'execa';
-import { timeout, activeProcesses, transpiledRouteSource, transpiledRouteValue, withTranspiledRoute } from './helpers';
+import { timeout, activeProcesses, transpiledRouteSource, transpiledRouteBody, withTranspiledRoute } from './helpers';
 
 describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgManager]) => {
   beforeAll(() => {
@@ -492,7 +492,7 @@ assert.equal(subpathOnlyValue, 'c');`,
 
           const transpiledRes = await fetch(`http://localhost:${port}/transpiled`);
           expect(transpiledRes.status, 'mastra build ignored bundler.transpilePackages (#19380)').toBe(200);
-          await expect(transpiledRes.json()).resolves.toEqual({ value: transpiledRouteValue });
+          await expect(transpiledRes.json()).resolves.toEqual(transpiledRouteBody);
         } finally {
           if (proc) {
             try {

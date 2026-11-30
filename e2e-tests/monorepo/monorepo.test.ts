@@ -17,7 +17,7 @@ import {
   activeProcesses,
   removeOutputDir,
   transpiledRouteSource,
-  transpiledRouteValue,
+  transpiledRouteBody,
   withTranspiledRoute,
 } from './helpers';
 
@@ -455,7 +455,7 @@ export const environmentRoute = registerApiRoute('/environment', {
     it('should transpile a node_modules TypeScript package listed in transpilePackages (#19380)', async () => {
       const res = await fetch(`http://localhost:${port}/transpiled`);
       expect(res.status, 'mastra dev ignored bundler.transpilePackages (#19380)').toBe(200);
-      await expect(res.json()).resolves.toEqual({ value: transpiledRouteValue });
+      await expect(res.json()).resolves.toEqual(transpiledRouteBody);
     });
 
     it('should load an api route that imports a raw TypeScript workspace package (#26540)', async () => {
@@ -870,7 +870,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
     it('should transpile a node_modules TypeScript package listed in transpilePackages (#19380)', async () => {
       const res = await fetch(`http://localhost:${port}/transpiled`);
       expect(res.status, 'mastra build ignored bundler.transpilePackages (#19380)').toBe(200);
-      await expect(res.json()).resolves.toEqual({ value: transpiledRouteValue });
+      await expect(res.json()).resolves.toEqual(transpiledRouteBody);
     });
 
     it('should resolve tsconfig paths with TypeScript 7 installed', async () => {
