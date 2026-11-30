@@ -32,10 +32,11 @@ function typescriptSourcesResolver(entryFile: string): Plugin {
   const appDir = appPackageJson ? dirname(appPackageJson) : dirname(entryFile);
   // App files keep the entry's path, files resolved by node-resolve are real paths
   const appRoots = [appDir + sep, realpathSync(appDir) + sep];
+  // Installed TypeScript sources are inlined even when installed inside the app (e.g. `<app>/node_modules/.pnpm`)
   const isInlinedSource = (file: string) =>
     isAbsolute(file) &&
     (TS_SOURCE.test(file) || !file.includes(NODE_MODULES)) &&
-    !appRoots.some(root => file.startsWith(root));
+    (file.includes(NODE_MODULES) || !appRoots.some(root => file.startsWith(root)));
 
   const resolver = nodeResolve({
     ...getNodeResolveOptions('node'),

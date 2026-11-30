@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { basename } from 'node:path/posix';
@@ -25,6 +26,7 @@ import type { DependencyMetadata } from '../types';
 import {
   getCompiledDepCachePath,
   getNodeResolveOptions,
+  getPackageName,
   isDependencyPartOfPackage,
   rollupSafeName,
   slash,
@@ -32,6 +34,10 @@ import {
 import type { BundlerPlatform } from '../utils';
 import { DEPS_TO_IGNORE } from './constants';
 import type { NormalizedExternals } from './externals';
+
+// Rollup's default `sanitizeFileName` set, minus `+`. Entry names are relative, so there is no drive letter to keep.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_FILE_NAME_CHARS = /[\u0000-\u001F"#$%&*,:;<=>?[\]^`{|}\u007F]/g;
 
 type VirtualDependency = {
   name: string;
@@ -52,11 +58,13 @@ export function createVirtualDependencies(
     workspaceRoot,
     outputDir,
     bundlerOptions,
+    transpiledPackageRoots = new Map(),
   }: {
     workspaceRoot: string | null;
     projectRoot: string;
     outputDir: string;
     bundlerOptions?: { isDev?: boolean; externalsPreset?: boolean };
+    transpiledPackageRoots?: Map<string, string>;
   },
 ): {
   optimizedDependencyEntries: Map<string, VirtualDependency>;
@@ -103,11 +111,21 @@ export function createVirtualDependencies(
     });
   }
 
-  // For workspace packages, we still want the dependencies to be imported from the original path
+  // For workspace packages and listed transpilePackages, we still want the dependencies to be imported from the
+  // original path, so their own (possibly non-hoisted) dependencies resolve.
   // We rewrite the path to the original folder inside node_modules/.cache
   if (isDev || externalsPreset) {
     for (const [dep, { isWorkspace, rootPath }] of depsToOptimize.entries()) {
-      if (!isWorkspace || !rootPath || !workspaceRoot) {
+      if (!rootPath) {
+        continue;
+      }
+
+      if (transpiledPackageRoots.has(dep)) {
+        // Rollup writes relative to rootDir, so a package linked from outside it stays in the output dir
+        if (path.relative(rootDir, rootPath).startsWith('..')) {
+          continue;
+        }
+      } else if (!isWorkspace || !workspaceRoot) {
         continue;
       }
 
@@ -225,8 +243,8 @@ async function getInputPlugins(
               return null;
             }
 
-            const pkgName = pkgJson.name || '';
-            const subpath = id.replace(pkgName, '.');
+            // Take the subpath from the import specifier: with an npm alias it differs from the manifest name
+            const subpath = `.${id.slice((getPackageName(id) ?? id).length)}`;
             let resolvedPath: string | undefined = resolve.exports(pkgJson, subpath)?.[0];
             if (!resolvedPath) {
               // Without an exports map only the bare package name maps to `main`
@@ -372,6 +390,18 @@ async function buildExternalDependencies(
 
   const outputDirRelative = prepareEntryFileName(outputDir, rootDir);
 
+  // Package root (where `node_modules/.cache` lives) -> path prefix of its modules in rollup's module ids
+  const packageLocations = new Map<string, string>();
+  for (const pkgInfo of workspaceMap.values()) {
+    packageLocations.set(pkgInfo.location, slash(pkgInfo.location));
+  }
+  for (const pkgRoot of transpiledPackageRoots.values()) {
+    // Same rule as createVirtualDependencies: packages outside rootDir keep their files in the output dir
+    if (!path.relative(rootDir, pkgRoot).startsWith('..')) {
+      packageLocations.set(pkgRoot, `${slash(realpathSync(pkgRoot))}/`);
+    }
+  }
+
   const { output } = await bundler.write({
     format: 'esm',
     dir: rootDir,
@@ -392,26 +422,27 @@ async function buildExternalDependencies(
 
         for (const moduleId of chunkInfo.moduleIds) {
           const normalized = slash(moduleId);
-          for (const [pkgName, pkgInfo] of workspaceMap.entries()) {
-            const location = slash(pkgInfo.location);
+          for (const [pkgRoot, location] of packageLocations) {
             if (normalized.startsWith(location)) {
-              importedFromPackages.add(pkgName);
+              importedFromPackages.add(pkgRoot);
               break;
             }
           }
         }
 
-        // A chunk spanning multiple workspace packages has no single owning cache dir, so it falls through to the output dir.
+        // A chunk spanning multiple packages has no single owning cache dir, so it falls through to the output dir.
         if (importedFromPackages.size === 1) {
-          const [pkgName] = importedFromPackages;
-          const workspaceLocation = workspaceMap.get(pkgName!)!.location;
-          return prepareEntryFileName(getCompiledDepCachePath(workspaceLocation, '[name].mjs'), rootDir);
+          const [pkgRoot] = importedFromPackages;
+          return prepareEntryFileName(getCompiledDepCachePath(pkgRoot!, '[name].mjs'), rootDir);
         }
       }
 
       return `${outputDirRelative}/[name].mjs`;
     },
     assetFileNames: `${outputDirRelative}/[name][extname]`,
+    // Rollup's default also replaces `+`, which pnpm uses in `node_modules/.pnpm` paths (`@scope+pkg@1.0.0`), and
+    // would write transpiled packages' `node_modules/.cache` files to a sibling directory that doesn't exist.
+    sanitizeFileName: name => name.replace(UNSAFE_FILE_NAME_CHARS, '_'),
     hoistTransitiveImports: false,
   });
 
@@ -533,6 +564,7 @@ export async function bundleExternals(
       isDev,
       externalsPreset,
     },
+    transpiledPackageRoots,
   });
 
   const output = await buildExternalDependencies(optimizedDependencyEntries, {

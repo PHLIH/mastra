@@ -578,6 +578,8 @@ export async function analyzeBundle(
     slash(relative(workspaceRoot || projectRoot, pkgInfo.location)),
   );
 
+  const outputFileNames = new Set(output.map(o => o.fileName));
+
   for (const o of output) {
     if (o.type === 'asset') {
       continue;
@@ -599,8 +601,8 @@ export async function analyzeBundle(
         continue;
       }
 
-      // Do not include workspace packages
-      if (relativeWorkspaceFolderPaths.some(workspacePath => i.startsWith(workspacePath))) {
+      // Do not include workspace packages, or chunks emitted next to a transpiled package (`<pkg>/node_modules/.cache`)
+      if (outputFileNames.has(i) || relativeWorkspaceFolderPaths.some(workspacePath => i.startsWith(workspacePath))) {
         continue;
       }
 

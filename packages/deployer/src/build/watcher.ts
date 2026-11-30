@@ -20,7 +20,7 @@ export async function getInputOptions(
   env?: Record<string, string>,
   {
     sourcemap = false,
-    transpilePackages = [],
+    transpilePackages: transpilePackagesOption,
     bundlerOptions: bundlerOptionsInput = {
       enableSourcemap: false,
       // `mastra dev` never minifies — readable output matters more than size here.
@@ -42,6 +42,7 @@ export async function getInputOptions(
     configEntryFile?: string;
   } = {},
 ) {
+  const transpilePackages = transpilePackagesOption ?? bundlerOptionsInput.transpilePackages ?? [];
   const bundlerOptions: BundlerOptions = { ...bundlerOptionsInput, transpilePackages };
   const closestPkgJson = pkg.up({ cwd: dirname(entryFile) });
   const projectRoot = closestPkgJson ? dirname(slash(closestPkgJson)) : slash(process.cwd());
