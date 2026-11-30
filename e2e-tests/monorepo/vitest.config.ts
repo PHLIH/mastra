@@ -10,6 +10,7 @@ export default defineConfig({
       'monorepo-install.test.ts',
       'bun-workspace.test.ts',
       'npm-workspace.test.ts',
+      'npm-transpile-packages.test.ts',
       'root-workspace.test.ts',
     ],
     globalSetup: './setup.ts',

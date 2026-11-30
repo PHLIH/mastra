@@ -29,24 +29,34 @@ async function startDev(app: string, port: number) {
     preferLocal: true,
     cancelSignal: controller.signal,
     gracefulCancel: true,
-    env: { MASTRA_PORT: port.toString() },
+    env: { PORT: port.toString(), MASTRA_PORT: port.toString() },
   });
   activeProcesses.push({ controller, proc });
 
   await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('mastra dev did not start within 3 minutes')), 3 * 60 * 1000);
     proc.stderr?.on('data', data => {
       const errMsg = data?.toString();
       if (errMsg?.includes('punycode') || errMsg?.includes('falling back to an in-memory store')) {
         return;
       }
+      clearTimeout(timer);
       reject(new Error('failed to start dev: ' + errMsg));
     });
     proc.stdout?.on('data', data => {
-      if (data?.toString()?.includes(`http://localhost:${port}`)) {
+      const output = data?.toString();
+      if (output?.includes(`http://localhost:${port}`)) {
+        clearTimeout(timer);
         resolve();
+      } else if (output?.includes("wasn't able to build")) {
+        clearTimeout(timer);
+        reject(new Error('failed to start dev: ' + output));
       }
     });
-    proc.catch(reject);
+    proc.catch(error => {
+      clearTimeout(timer);
+      reject(error);
+    });
   });
 
   return async () => {
@@ -80,30 +90,29 @@ describe('transpilePackages with an npm-linked package', () => {
 
       await mkdir(join(app, 'src', 'mastra'), { recursive: true });
       await mkdir(join(lib, 'src'), { recursive: true });
-      // The library's own dependency, installed only in the library (like a sibling checkout after `npm install`)
-      await mkdir(join(lib, 'node_modules', 'private-dep'), { recursive: true });
 
       await writeFile(
         join(lib, 'package.json'),
-        JSON.stringify({ name: 'linked-ts-lib', version: '1.0.0', type: 'module', main: './src/index.ts' }),
+        JSON.stringify({
+          name: 'linked-ts-lib',
+          version: '1.0.0',
+          type: 'module',
+          main: './src/index.ts',
+          dependencies: { pluralize: '8.0.0' },
+        }),
       );
       await writeFile(
         join(lib, 'src', 'index.ts'),
-        `import { suffix } from 'private-dep';
+        `import pluralize from 'pluralize';
 import { shout } from './shout.ts';
 
-export const greet = (name: string): string => shout(\`hello \${name}\`) + suffix;
+export const greet = (name: string): string => shout(\`hello \${name}\`) + \` from \${pluralize('link')}\`;
 `,
       );
       await writeFile(
         join(lib, 'src', 'shout.ts'),
         'export const shout = (value: string): string => value.toUpperCase();\n',
       );
-      await writeFile(
-        join(lib, 'node_modules', 'private-dep', 'package.json'),
-        JSON.stringify({ name: 'private-dep', version: '1.0.0', type: 'module', exports: './index.js' }),
-      );
-      await writeFile(join(lib, 'node_modules', 'private-dep', 'index.js'), "export const suffix = ' from a link';\n");
 
       await writeFile(join(app, '.npmrc'), `registry=${registry}\n`);
       await writeFile(
@@ -119,9 +128,12 @@ export const greet = (name: string): string => shout(\`hello \${name}\`) + suffi
       );
       await writeFile(join(app, 'src', 'mastra', 'index.ts'), mastraIndex(`{ transpilePackages: ['linked-ts-lib'] }`));
 
+      await writeFile(join(lib, '.npmrc'), `registry=${registry}\n`);
+      // npm doesn't install a linked package's dependencies into the app: they live in the package's own node_modules
+      await execa('npm', ['install', '--no-audit', '--no-fund'], { cwd: lib, env });
       await execa('npm', ['install', '--no-audit', '--no-fund'], { cwd: app, env });
 
-      const expected = { value: 'HELLO MASTRA from a link' };
+      const expected = { value: 'HELLO MASTRA from links' };
 
       // mastra build, default externals
       await execa('mastra', ['build'], { cwd: app, preferLocal: true, env });
@@ -131,7 +143,7 @@ export const greet = (name: string): string => shout(\`hello \${name}\`) + suffi
         cwd: join(app, '.mastra', 'output'),
         cancelSignal: controller.signal,
         gracefulCancel: true,
-        env: { MASTRA_PORT: port.toString() },
+        env: { PORT: port.toString(), MASTRA_PORT: port.toString() },
       });
       activeProcesses.push({ controller, proc: server });
       try {
@@ -169,6 +181,14 @@ export const greet = (name: string): string => shout(\`hello \${name}\`) + suffi
     'keeps a package listed in both externals and transpilePackages external in mastra dev',
     async () => {
       await rm(join(lib, 'node_modules', '.cache'), { recursive: true, force: true });
+      // Without its own dependency, so a transpiled copy would load too and only the dev entry tells them apart
+      await writeFile(
+        join(lib, 'src', 'index.ts'),
+        `import { shout } from './shout.ts';
+
+export const greet = (name: string): string => shout(\`hello \${name}\`) + ' from a link';
+`,
+      );
       await writeFile(
         join(app, 'src', 'mastra', 'index.ts'),
         mastraIndex(`{ externals: ['linked-ts-lib'], transpilePackages: ['linked-ts-lib'] }`),
