@@ -155,23 +155,26 @@ export function createVirtualDependencies(
 /**
  * Rollup only writes below rootDir. A package linked from outside it (npm `file:`, pnpm `link:`) is still reachable
  * through its `node_modules` symlink, and Node follows that link back to the package, so its own dependencies resolve.
- * The CLI runs from the app directory, so look for the link from there up to rootDir.
+ * Look for the link from the project root up to rootDir. Dev analyzes with the workspace root as project root, so the
+ * working directory is searched too.
  */
-function getTranspiledPackageRoot(dep: string, rootPath: string, rootDir: string): string {
+function getTranspiledPackageRoot(dep: string, rootPath: string, rootDir: string, projectRoot: string): string {
   const pkgName = getPackageName(dep);
   if (!pkgName || !isOutside(rootDir, rootPath)) {
     return rootPath;
   }
 
   const realRoot = realpathSync(rootPath);
-  for (let dir = process.cwd(); !isOutside(rootDir, dir); dir = path.dirname(dir)) {
-    const candidate = path.join(dir, 'node_modules', pkgName);
-    if (existsSync(candidate) && realpathSync(candidate) === realRoot) {
-      return slash(candidate);
-    }
+  for (const start of [projectRoot, process.cwd()]) {
+    for (let dir = path.resolve(start); !isOutside(rootDir, dir); dir = path.dirname(dir)) {
+      const candidate = path.join(dir, 'node_modules', pkgName);
+      if (existsSync(candidate) && realpathSync(candidate) === realRoot) {
+        return slash(candidate);
+      }
 
-    if (dir === path.dirname(dir)) {
-      break;
+      if (dir === path.dirname(dir)) {
+        break;
+      }
     }
   }
 
@@ -568,7 +571,7 @@ export async function bundleExternals(
       metadata.rootPath &&
       transpilePackages.some(pkg => isDependencyPartOfPackage(dep, pkg))
     ) {
-      transpiledPackageRoots.set(dep, getTranspiledPackageRoot(dep, metadata.rootPath, rootDir));
+      transpiledPackageRoots.set(dep, getTranspiledPackageRoot(dep, metadata.rootPath, rootDir, projectRoot));
     }
   }
 

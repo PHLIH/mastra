@@ -135,8 +135,8 @@ export const greet = (name: string): string => shout(\`hello \${name}\`) + \` fr
 
       const expected = { value: 'HELLO MASTRA from links' };
 
-      // mastra build, default externals
-      await execa('mastra', ['build'], { cwd: app, preferLocal: true, env });
+      // mastra build, default externals, run from outside the app so the project root comes from --root
+      await execa('mastra', ['build', '--root', 'app'], { cwd: root, preferLocal: true, localDir: app, env });
       const port = await getPort();
       const controller = new AbortController();
       const server = execa('node', ['index.mjs'], {
