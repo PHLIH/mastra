@@ -251,4 +251,4 @@ export function withTranspiledRoute(mastraConfig: string): string {
   return updated;
 }
 
-export const transpiledRouteValue = 'HELLO TRANSPILEPACKAGES FROM NODE_MODULES';
+export const transpiledRouteValue = 'HELLO TRANSPILEPACKAGES FROM NODE_MODULES IN 1 MINUTE';
