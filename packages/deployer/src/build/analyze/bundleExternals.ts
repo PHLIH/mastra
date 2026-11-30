@@ -39,7 +39,10 @@ import type { NormalizedExternals } from './externals';
 // eslint-disable-next-line no-control-regex
 const UNSAFE_FILE_NAME_CHARS = /[\u0000-\u001F"#$%&*,:;<=>?[\]^`{|}\u007F]/g;
 
-const isOutside = (rootDir: string, dir: string) => path.relative(rootDir, dir).startsWith('..');
+const isOutside = (rootDir: string, dir: string) => {
+  const relative = path.relative(rootDir, dir);
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+};
 
 type VirtualDependency = {
   name: string;

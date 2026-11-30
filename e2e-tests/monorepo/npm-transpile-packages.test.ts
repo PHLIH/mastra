@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execa } from 'execa';
 import getPort from 'get-port';
-import { afterAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { activeProcesses, cleanupAllProcesses, killOrphanedDevServer } from './helpers';
 
 /**
@@ -70,6 +70,7 @@ describe('transpilePackages with an npm-linked package', () => {
   let root: string;
   let app: string;
   let lib: string;
+  let env: NodeJS.ProcessEnv;
 
   afterAll(async () => {
     await cleanupAllProcesses();
@@ -78,15 +79,14 @@ describe('transpilePackages with an npm-linked package', () => {
     }
   });
 
-  it(
-    'compiles a linked TypeScript package whose own dependencies are not installed in the app',
+  beforeAll(
     async () => {
       root = await mkdtemp(join(tmpdir(), 'mastra-npm-transpile-'));
       app = join(root, 'app');
       lib = join(root, 'linked-ts-lib');
       const registry = inject('registry');
       const tag = inject('tag');
-      const env = { ...process.env, npm_config_registry: registry };
+      env = { ...process.env, npm_config_registry: registry };
 
       await mkdir(join(app, 'src', 'mastra'), { recursive: true });
       await mkdir(join(lib, 'src'), { recursive: true });
@@ -100,14 +100,6 @@ describe('transpilePackages with an npm-linked package', () => {
           main: './src/index.ts',
           dependencies: { pluralize: '8.0.0' },
         }),
-      );
-      await writeFile(
-        join(lib, 'src', 'index.ts'),
-        `import pluralize from 'pluralize';
-import { shout } from './shout.ts';
-
-export const greet = (name: string): string => shout(\`hello \${name}\`) + \` from \${pluralize('link')}\`;
-`,
       );
       await writeFile(
         join(lib, 'src', 'shout.ts'),
@@ -126,12 +118,27 @@ export const greet = (name: string): string => shout(\`hello \${name}\`) + \` fr
           devDependencies: { mastra: tag },
         }),
       );
-      await writeFile(join(app, 'src', 'mastra', 'index.ts'), mastraIndex(`{ transpilePackages: ['linked-ts-lib'] }`));
 
       await writeFile(join(lib, '.npmrc'), `registry=${registry}\n`);
       // npm doesn't install a linked package's dependencies into the app: they live in the package's own node_modules
       await execa('npm', ['install', '--no-audit', '--no-fund'], { cwd: lib, env });
       await execa('npm', ['install', '--no-audit', '--no-fund'], { cwd: app, env });
+    },
+    10 * 60 * 1000,
+  );
+
+  it(
+    'compiles a linked TypeScript package whose own dependencies are not installed in the app',
+    async () => {
+      await writeFile(
+        join(lib, 'src', 'index.ts'),
+        `import pluralize from 'pluralize';
+import { shout } from './shout.ts';
+
+export const greet = (name: string): string => shout(\`hello \${name}\`) + \` from \${pluralize('link')}\`;
+`,
+      );
+      await writeFile(join(app, 'src', 'mastra', 'index.ts'), mastraIndex(`{ transpilePackages: ['linked-ts-lib'] }`));
 
       const expected = { value: 'HELLO MASTRA from links' };
 
@@ -181,6 +188,7 @@ export const greet = (name: string): string => shout(\`hello \${name}\`) + \` fr
     'keeps a package listed in both externals and transpilePackages external in mastra dev',
     async () => {
       await rm(join(lib, 'node_modules', '.cache'), { recursive: true, force: true });
+      await rm(join(app, '.mastra'), { recursive: true, force: true });
       // Without its own dependency, so a transpiled copy would load too and only the dev entry tells them apart
       await writeFile(
         join(lib, 'src', 'index.ts'),
