@@ -191,11 +191,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/ai21',
-          label: 'AI21 Labs',
-        },
-        {
-          type: 'doc',
           id: 'providers/aigrow',
           label: 'AIGROW',
         },
@@ -263,6 +258,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/amd',
           label: 'AMD',
+        },
+        {
+          type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab',
         },
         {
           type: 'doc',
@@ -391,11 +391,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/clarifai',
-          label: 'Clarifai',
-        },
-        {
-          type: 'doc',
           id: 'providers/claudinio',
           label: 'Claudinio',
         },
@@ -433,6 +428,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/commandcode',
           label: 'CommandCode',
+        },
+        {
+          type: 'doc',
+          id: 'providers/concentrate',
+          label: 'Concentrate',
         },
         {
           type: 'doc',
@@ -736,11 +736,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/jad-ai',
-          label: 'Jad AI',
-        },
-        {
-          type: 'doc',
           id: 'providers/jalapeno',
           label: 'Jalapeno Cloud',
         },
@@ -833,11 +828,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/llmgateway-providers',
           label: 'LLM Gateway',
-        },
-        {
-          type: 'doc',
-          id: 'providers/llmtech',
-          label: 'LLM Tech',
         },
         {
           type: 'doc',
@@ -1171,6 +1161,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/primalabs',
+          label: 'PrimaLabs',
+        },
+        {
+          type: 'doc',
           id: 'providers/prime',
           label: 'Prime Inference',
         },
@@ -1393,6 +1388,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/tencent-token-plan',
           label: 'Tencent Token Plan',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tencent-token-plan-intl',
+          label: 'Tencent Token Plan (International)',
         },
         {
           type: 'doc',

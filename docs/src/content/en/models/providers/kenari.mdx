@@ -7,7 +7,7 @@ description: "Browse Kenari model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/kenari.svg" alt="Kenari logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kenari
 
-Access 82 Kenari models through Mastra's model router. Authentication is handled automatically using the `KENARI_API_KEY` environment variable.
+Access 86 Kenari models through Mastra's model router. Authentication is handled automatically using the `KENARI_API_KEY` environment variable.
 
 Learn more in the [Kenari documentation](https://kenari.id/docs).
 
@@ -137,7 +137,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 64000,
+    "maxOutput": 128000,
     "inputCost": 3.6,
     "outputCost": 17.71
   },
@@ -250,16 +250,52 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": null
   },
   {
-    "model": "kenari/gemma-4-31b-it",
+    "model": "kenari/gemini-4-argon",
     "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
+    "audioInput": true,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.10285714,
-    "outputCost": 0.40571429
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 5.03,
+    "outputCost": 25.14
+  },
+  {
+    "model": "kenari/gemini-4-carbon",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 5.03,
+    "outputCost": 25.14
+  },
+  {
+    "model": "kenari/gemini-4-hydrogen",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.89,
+    "outputCost": 9.71
+  },
+  {
+    "model": "kenari/gemini-4-neon",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 3.77,
+    "outputCost": 18.86
   },
   {
     "model": "kenari/glm-4-6v-flash:free",
@@ -322,6 +358,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.3429
   },
   {
+    "model": "kenari/glm-5-4",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 0.4286,
+    "outputCost": 4.29
+  },
+  {
     "model": "kenari/gpt-5-6-luna",
     "imageInput": true,
     "audioInput": false,
@@ -368,6 +416,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 1.14,
     "outputCost": 5.71
+  },
+  {
+    "model": "kenari/gpt-6-2-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 9.14,
+    "outputCost": 45.71
+  },
+  {
+    "model": "kenari/gpt-6-2-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 920000,
+    "maxOutput": 128000,
+    "inputCost": 2.29,
+    "outputCost": 11.43
   },
   {
     "model": "kenari/gpt-6-astra",
@@ -610,16 +682,16 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.28571429
   },
   {
-    "model": "kenari/hy4-flash:free",
+    "model": "kenari/inkling-2-mini-uncensored",
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65536,
-    "inputCost": null,
-    "outputCost": null
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.1429,
+    "outputCost": 0.7143
   },
   {
     "model": "kenari/kimi-k2-6",
@@ -750,20 +822,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 524288,
-    "inputCost": 0.1714,
-    "outputCost": 0.8571
-  },
-  {
-    "model": "kenari/muse-glimmer-30b:free",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 131072,
-    "inputCost": null,
-    "outputCost": null
+    "inputCost": 0.1143,
+    "outputCost": 0.4571
   },
   {
     "model": "kenari/muse-spark-1-2",
@@ -826,18 +886,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 20
   },
   {
-    "model": "kenari/muse-wonder-full-1-0",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 4.8,
-    "outputCost": 24
-  },
-  {
     "model": "kenari/nano-banana-2",
     "imageInput": true,
     "audioInput": false,
@@ -853,7 +901,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "model": "kenari/nano-banana-2-lite",
     "imageInput": true,
     "audioInput": false,
-    "videoInput": false,
+    "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 65536,
@@ -929,7 +977,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1000000,
-    "maxOutput": 64000,
+    "maxOutput": 131072,
     "inputCost": 0.38285714,
     "outputCost": 1.48571429
   },
@@ -976,8 +1024,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 1000000,
-    "maxOutput": 1000000,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
     "inputCost": 1.14,
     "outputCost": 2.86
   },
