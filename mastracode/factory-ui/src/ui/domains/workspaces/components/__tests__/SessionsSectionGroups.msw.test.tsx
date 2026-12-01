@@ -9,11 +9,12 @@ import { builtinBoardCatalog, releaseBoard } from '../../../../../../e2e/ui/boar
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../../../../../api/types';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
 import {
   closeSessionProperties,
+  groupSessionsByBoard,
   openNestedSessionProperty,
   openSessionProperties,
   openSessionProperty,
@@ -85,6 +86,7 @@ const releaseItems = [releaseOld, releaseNew].map(release => ({
 }));
 
 beforeEach(() => {
+  groupSessionsByBoard();
   stubSessionsFactory(factoryId, [projectRepositoryId]);
   server.use(
     http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/boards`, () =>
@@ -93,6 +95,13 @@ beforeEach(() => {
     http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/sessions`, () => HttpResponse.json({ sessions })),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/work-items`, () =>
       HttpResponse.json({ workItems: releaseItems }),
+    ),
+    http.get(`${TEST_BASE_URL}/api/agent-controller/code/active-runs`, () =>
+      HttpResponse.json({
+        runs: sessions
+          .filter(({ materializedAt }) => materializedAt === null)
+          .map(({ sessionId }) => ({ runId: `run-${sessionId}`, resourceId: sessionId, threadId: sessionId })),
+      }),
     ),
   );
 });
@@ -191,12 +200,12 @@ describe('Sessions sidebar groups', () => {
 
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Release Preview sessions' })).toBeNull());
     expect(groupRegions()).toEqual(['Work sessions', 'User sessions']);
-    expect(sessionPropertiesTrigger(1)).toBeInTheDocument();
+    expect(sessionPropertiesTrigger(2)).toBeInTheDocument();
 
     await openSessionProperties(user);
     await user.click(screen.getByRole('menuitem', { name: 'Reset to default' }));
 
-    await waitFor(() => expect(groupRegions()).toEqual(['Work sessions', 'Release Preview sessions', 'User sessions']));
+    await waitFor(() => expect(groupRegions()).toEqual(['All sessions']));
     expect(sessionPropertiesTrigger()).toBeInTheDocument();
   });
 
@@ -265,7 +274,7 @@ describe('Sessions sidebar groups', () => {
     await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
     await closeSessionProperties(user);
 
-    expect(sessionPropertiesTrigger()).toBeInTheDocument();
+    expect(sessionPropertiesTrigger(1)).toBeInTheDocument();
   });
 
   it("never lists a custom board's terminal-phase session as Idle while the board catalog loads", async () => {

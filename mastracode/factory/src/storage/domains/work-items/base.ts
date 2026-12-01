@@ -1,3 +1,10 @@
+import { createHash } from 'node:crypto';
+import {
+  FACTORY_DISPATCH_FAILURE_CODES,
+  externalSourceForWorkItem,
+  FACTORY_TRIAGE_TYPES,
+  primarySource,
+} from '@internal/factory-contract';
 /**
  * Factory work-items storage domain.
  *
@@ -8,13 +15,17 @@
  * Factory transition path keeps one exclusive current stage per item.
  */
 
-import { createHash } from 'node:crypto';
-
+import type {
+  FactoryDispatchFailureCode,
+  ExternalWorkItemSource,
+  FactoryTriageType,
+  WorkItemRow as ProviderWorkItemRow,
+  WorkItemSource,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, CollectionWhere, FactoryStorageOps } from '@mastra/core/storage';
 import { factoryDispatchFailureMetadata } from '../../../rules/dispatch-errors.js';
-import { externalSourceForWorkItem, FACTORY_TRIAGE_TYPES } from '../../../rules/types.js';
-import type { FactoryTriageType, WorkItemSource } from '../../../rules/types.js';
 import { splitCardMetadata, workItemProviderAdapter } from '../../../work-items/providers/index.js';
 import {
   copyLegacyRows,
@@ -26,6 +37,7 @@ import {
 import type { LegacyWatermark, WorkItemSplitReport } from '../../../work-items/split-migration.js';
 import { AnnouncedLists } from '../../announced-lists.js';
 import { ensureLegacyCollections } from '../../legacy-collections.js';
+import { enterBoardEngineEra, FACTORY_BOARD_ENGINE_ERA_SCHEMA, readBoardEngineEra } from './board-engine-era.js';
 import {
   BoardScopes,
   bumpBoardVersions,
@@ -42,20 +54,15 @@ import type { FactoryClaimableWorkScope } from './claimable-work.js';
 import {
   LEGACY_REST_PHASE,
   LEGACY_REVIEW_BOARD,
+  mayReadAsLegacyReview,
   LEGACY_TRIAGE_PHASE,
   LEGACY_WORK_BOARD,
   readReviewBoardInUse,
   releaseLegacyReviewCards,
 } from './legacy-review.js';
 import type { ReviewBoardInUse, ReviewBoardScope } from './legacy-review.js';
-import type {
-  WorkItemRow as ProviderWorkItemRow,
-  WorkItemDbRecord,
-  WorkItemSourceDbRecord,
-  WorkItemSourceRow,
-} from './work-item-schema.js';
+import type { WorkItemDbRecord, WorkItemSourceDbRecord } from './work-item-schema.js';
 import {
-  primarySource,
   FACTORY_BOARD_ITEMS_SCHEMA,
   FACTORY_WORK_ITEMS_SCHEMA,
   FACTORY_WORK_ITEM_SOURCES_SCHEMA,
@@ -107,22 +114,11 @@ function isWorkItemSource(value: unknown): value is WorkItemSource {
   );
 }
 
-export interface ExternalWorkItemSource {
-  integrationId: string;
-  type: string;
-  /**
-   * The tenant on the platform, never ours: a Slack team (`T0ABC…`), a Discord
-   * guild. Scopes the key, because a platform id such as a channel or a message
-   * `ts` is only unique inside the workspace that issued it.
-   */
-  workspaceId?: string;
-  externalId: string;
-  url?: string;
-}
-
 /** Dispatcher upsert idempotency token — server bookkeeping, dropped from the read wire. */
 export const FACTORY_RULE_MATERIALIZATION_KEY = 'factoryRuleMaterializationKey';
 export const FACTORY_PULL_REQUEST_RECONCILIATION_KEY = 'factoryPullRequestReconciliation';
+/** Reason of the `stale` rejection a transition commit gets when the card's revision moved on. */
+export const REVISION_CONFLICT_REASON = 'The work item changed before this transition committed.';
 
 export interface WorkItemStageEntry {
   stage: WorkItemStage;
@@ -219,34 +215,6 @@ export type FactoryDispatchStatus =
   | 'succeeded'
   | 'failed';
 
-const FACTORY_DISPATCH_FAILURE_CODES = [
-  'session_unavailable',
-  'source_control_missing',
-  'source_repository_missing',
-  'source_repository_ambiguous',
-  'unsupported_provider_item',
-  'notification_delivery_failed',
-  'run_terminal_event_missing',
-  'run_incomplete',
-  'skill_delivery_ambiguous',
-  'run_overdue',
-  'repository_git_missing',
-  'repository_sandbox_unresponsive',
-  'repository_egress_blocked',
-  'repository_clone_failed',
-  'repository_pull_failed',
-  'repository_push_failed',
-  'repository_commit_failed',
-  'repository_cli_missing',
-  'repository_pr_failed',
-  'run_configuration_invalid',
-  'run_credentials_unavailable',
-  'run_user_unauthenticated',
-  'factory_org_key_missing',
-  'run_failed',
-  'unknown',
-] as const;
-
 /** Written until a pause stopped counting as a failure; stored rows still read through them. */
 const RETIRED_FACTORY_DISPATCH_FAILURE_CODES = ['plan_awaiting_approval', 'run_awaiting_input'] as const;
 
@@ -255,7 +223,6 @@ const STORED_FACTORY_DISPATCH_FAILURE_CODES = [
   ...RETIRED_FACTORY_DISPATCH_FAILURE_CODES,
 ] as const;
 
-export type FactoryDispatchFailureCode = (typeof FACTORY_DISPATCH_FAILURE_CODES)[number];
 export type StoredFactoryDispatchFailureCode = (typeof STORED_FACTORY_DISPATCH_FAILURE_CODES)[number];
 
 function isStoredFactoryDispatchFailureCode(value: unknown): value is StoredFactoryDispatchFailureCode {
@@ -399,6 +366,8 @@ export interface RevokeStaleFactoryRunBindingsInput {
   now: Date;
   /** Exempts an over-age binding from the age test only; the item-state checks still apply. */
   keep?: (binding: FactoryRunBindingRecord) => Promise<boolean>;
+  /** Called for each binding this sweep revoked. */
+  onRevoked?: (binding: FactoryRunBindingRecord) => void;
 }
 
 export interface RevokeFactoryRunBindingsForWorkItemInput {
@@ -545,6 +514,12 @@ export interface Card extends BoardItemRow {
   title: string;
   /** What the card is about, in the words of whoever filed it; handed to agent runs at kickoff. */
   description: string | null;
+}
+
+/** Where a card sits, as {@link WorkItemsStorage.listPlacements} reads it. */
+export interface CardPlacement extends Pick<BoardItemRow, 'id' | 'orgId' | 'factoryProjectId' | 'board' | 'stages'> {
+  /** Stored on the retired Review board or in its stage, which {@link WorkItemsStorage.list} may read otherwise. */
+  storedAsLegacy: boolean;
 }
 
 export interface BoardItemRow {
@@ -1144,6 +1119,7 @@ const FACTORY_GOVERNANCE_SCHEMAS: CollectionSchema[] = [
       status: { type: 'text' },
       created_at: { type: 'timestamp' },
       revoked_at: { type: 'timestamp', nullable: true },
+      stop_requested_at: { type: 'timestamp', nullable: true },
     },
     indexes: [
       // Exact-address lookups run on every processor message; status filter is
@@ -1490,6 +1466,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       FACTORY_BOARD_VERSIONS_SCHEMA,
       ...FACTORY_GOVERNANCE_SCHEMAS,
       FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA,
+      FACTORY_BOARD_ENGINE_ERA_SCHEMA,
     ]);
     if (this.#legacyMode && (await super.ops.findOne(FACTORY_BOARD_ITEMS_SCHEMA.name, {}))) {
       throw new WorkItemSplitModeError(
@@ -1829,6 +1806,19 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     return { item: { ...item, changedAt }, previous };
   }
 
+  /**
+   * Enters the board engine era of this boot: the deployment's current one when the processes
+   * last booted kept board-run records as this one's engine does (or didn't), else a new one.
+   */
+  enterBoardEngineEra(keepsRecords: boolean): Promise<string> {
+    return enterBoardEngineEra(super.ops, keepsRecords);
+  }
+
+  /** The deployment's current board-engine era, without entering one. */
+  readBoardEngineEra(): Promise<string | undefined> {
+    return readBoardEngineEra(super.ops);
+  }
+
   async dangerouslyClearAll(): Promise<void> {
     await this.#withTransaction(ops => this.#cards(ops, { transaction: true }).deleteMany({}));
     await super.ops.deleteMany(FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA.name, {});
@@ -2138,6 +2128,30 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   }
 
   /**
+   * Where every card of every project sits, in one read, for a walk over all cards that needs no
+   * more of them. A card stored on the retired Review board, or in its stage with no board, reads
+   * here as it is stored, not as {@link list} shows it. Nothing while legacy cards may still lack split rows.
+   */
+  async listPlacements(): Promise<CardPlacement[] | undefined> {
+    if (this.#legacyMode || this.#split.pending) return undefined;
+    const rows = await super.ops.findMany<{
+      id: string;
+      org_id: string;
+      factory_project_id: string;
+      board: string | null;
+      stages: WorkItemStage[];
+    }>(FACTORY_BOARD_ITEMS_SCHEMA.name, {});
+    return rows.map(row => ({
+      id: row.id,
+      orgId: row.org_id,
+      factoryProjectId: String(row.factory_project_id),
+      board: row.board,
+      stages: row.stages,
+      storedAsLegacy: mayReadAsLegacyReview(row.board, row.stages),
+    }));
+  }
+
+  /**
    * {@link listShared} for a reader that keeps the board between reads. `cursor` names this read.
    * Sent back as `since`, it adds what moved since that read: `changed`, the listed cards written
    * since, and `removed`, the ids no longer listed. Without them only the whole list answers: no
@@ -2412,6 +2426,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
 
         const now = new Date();
         let item: Card | null = null;
+        let movedBoard = false;
         let code: string | null = null;
         let reason: string | null = null;
         let result: Record<string, unknown>;
@@ -2426,7 +2441,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             item = existing;
             if (existing.revision !== input.expectedRevision) {
               code = 'stale';
-              reason = 'The work item changed before this transition committed.';
+              reason = REVISION_CONFLICT_REASON;
               return null;
             }
             if (input.evaluation.outcome === 'rejected') {
@@ -2440,6 +2455,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             const triageType = existing.triageType ?? input.triageType ?? null;
             const classified = triageType !== existing.triageType;
             const changesBoard = input.destinationBoard !== undefined && input.destinationBoard !== existing.board;
+            movedBoard = changesBoard;
             if (!changesBoard && existing.stages.length === 1 && existing.stages[0] === input.destinationStage) {
               // Classification is part of a terminal handoff, so unlike an
               // autonomy flip alone it is a revisioned work-item change.
@@ -2542,6 +2558,44 @@ export class WorkItemsStorage extends FactoryStorageDomain {
                 updated_at: now,
               });
             }
+          }
+        }
+        if (item && outcome === 'accepted' && movedBoard) {
+          // Runs the old board proposed, and its failures awaiting a retry, mean nothing on the
+          // new board. Retired inside this transaction, the move and the supersession land or
+          // fail together — and a proposal filed after the move is never caught by mistake.
+          // Live runs never reach here: a busy card's move is refused before commit.
+          const stranded = await ops.findMany<GovernanceDbRow>('factory_deferred_decisions', {
+            org_id: input.orgId,
+            factory_project_id: input.factoryProjectId,
+            work_item_id: item.id,
+            status: { in: ['proposed', 'failed'] },
+          });
+          for (const row of stranded) {
+            await ops.updateAtomic<GovernanceDbRow>(
+              'factory_deferred_decisions',
+              { id: row.id, org_id: input.orgId, factory_project_id: input.factoryProjectId },
+              current =>
+                current.status === row.status
+                  ? {
+                      status: 'superseded',
+                      updated_at: now,
+                      ...(row.status === 'proposed' ? { completed_at: now } : {}),
+                    }
+                  : null,
+            );
+            await ops.deleteMany(
+              'factory_attention_receipts',
+              row.status === 'proposed'
+                ? proposalReceiptFilter(input.orgId, input.factoryProjectId, String(row.id))
+                : {
+                    org_id: input.orgId,
+                    factory_project_id: input.factoryProjectId,
+                    kind: 'automation-failed',
+                    source_id: String(row.id),
+                    occurrence: Number(row.failure_occurrence ?? 0),
+                  },
+            );
           }
         }
         return { status: 'committed', item, result };
@@ -2661,6 +2715,14 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           created_at: input.now,
         });
         for (const [effectOrdinal, decision] of decisions.entries()) {
+          const idempotencyKey = String(decision.idempotencyKey);
+          // A key an earlier event already queued is that same decision: keep the first one.
+          const queued = await ops.findOne<GovernanceDbRow>('factory_deferred_decisions', {
+            org_id: input.orgId,
+            factory_project_id: input.factoryProjectId,
+            idempotency_key: idempotencyKey,
+          });
+          if (queued) continue;
           const approvedBy = decision.type === 'invokeSkill' ? (input.consentedBy ?? null) : null;
           await ops.insertOne<GovernanceDbRow>('factory_deferred_decisions', {
             org_id: input.orgId,
@@ -2668,7 +2730,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             evaluation_id: evaluation.id,
             work_item_id: item?.id ?? null,
             source_key: decisionSourceKey(decision),
-            idempotency_key: String(decision.idempotencyKey),
+            idempotency_key: idempotencyKey,
             causal_chain: input.causalChain,
             actor: input.actor,
             decision,
@@ -2697,11 +2759,15 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         throw error;
       }
     };
-    try {
-      return await attempt();
-    } catch (error) {
-      if (!(error instanceof UniqueViolationError)) throw error;
-      return attempt();
+    // A concurrent write of the same ingress or of one of its decision keys rolls this commit
+    // back; the retry then reads that row. Each collision settles one key, so one retry per
+    // decision (plus the ingress) is enough.
+    for (let retries = input.decisions.length + 1; ; retries--) {
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!(error instanceof UniqueViolationError) || retries === 0) throw error;
+      }
     }
   }
 
@@ -3624,6 +3690,36 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   }
 
   /**
+   * A client asked to stop the session's run on purpose. Stored, not held in memory: the dispatcher
+   * watching that run can be on another replica. Scoped to the caller's org, since the access guard
+   * lets through a session id it has no row for.
+   */
+  async requestRunBindingStop(input: { orgId: string; sessionId: string; at: Date }): Promise<void> {
+    await this.#db.updateMany(
+      'factory_run_bindings',
+      { org_id: input.orgId, session_id: input.sessionId, status: 'active' },
+      { stop_requested_at: input.at },
+    );
+  }
+
+  /** Before each kickoff: a stop requested earlier, even with nothing running, is not about the run it starts. */
+  async clearRunBindingStopRequest(input: { orgId: string; bindingId: string }): Promise<void> {
+    await this.#db.updateMany(
+      'factory_run_bindings',
+      { id: input.bindingId, org_id: input.orgId },
+      { stop_requested_at: null },
+    );
+  }
+
+  async runBindingStopRequested(input: { orgId: string; bindingId: string }): Promise<boolean> {
+    const row = await this.#db.findOne<GovernanceDbRow>('factory_run_bindings', {
+      id: input.bindingId,
+      org_id: input.orgId,
+    });
+    return row?.stop_requested_at != null;
+  }
+
+  /**
    * Revoke leaked/legacy active bindings: older than `olderThan` (unless
    * `keep` vouches for them), or whose work item is gone, malformed, or
    * already terminal. Terminal-stage cleanup handles bindings go-forward; this
@@ -3639,7 +3735,17 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         const key = `${binding.orgId}:${binding.workItemId}`;
         let item = itemCache.get(key);
         if (item === undefined) {
-          item = await this.get({ orgId: binding.orgId, id: binding.workItemId });
+          try {
+            item = await this.get({ orgId: binding.orgId, id: binding.workItemId });
+          } catch (error) {
+            // One unreadable card must not end the sweep for every binding after it.
+            // Nothing is known about this card, so its binding stays for the next sweep.
+            console.error(
+              `[factory] stale-binding sweep could not read card ${binding.workItemId}`,
+              error instanceof Error ? error.message : error,
+            );
+            continue;
+          }
           itemCache.set(key, item);
         }
         // Terminal-ness comes from the installed board via the host-wired
@@ -3657,7 +3763,10 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         bindingId: binding.id,
         revokedAt: input.now,
       });
-      if (result) revoked += 1;
+      if (result) {
+        revoked += 1;
+        input.onRevoked?.(binding);
+      }
     }
     return revoked;
   }

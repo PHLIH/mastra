@@ -1,44 +1,54 @@
 import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useParams } from 'react-router';
+import { useState } from 'react';
 
 import { INITIAL_THREAD_MESSAGE_LIMIT, queryKeys } from '../../../../api/keys';
 import type { WorkItemSessionRepository } from '../../../../api/types';
 import { addCachedSession, invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
-import type { DraftSessionStart } from '../../chat/context/DraftSessionStartContext';
-import { useChatModels } from '../../chat/context/useChatModels';
-import { useChatSessionContext } from '../../chat/context/useChatSessionContext';
-import { useChatThinking } from '../../chat/context/useChatThinking';
-import { startPromptHandoff } from '../../chat/hooks/useHandoffPrompt';
+import type { DraftSessionStart } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/DraftSessionStartContext';
+import { useContinueIntoThread } from '../../chat/context/transcriptKey';
+import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
+import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
+import { useChatTranscript } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatTranscript';
+import { startPromptHandoff } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useHandoffPrompt';
 import { AGENT_CONTROLLER_ID } from '../../chat/services/constants';
-import { stashHandoffFiles } from '../../chat/services/handoffFiles';
-import { threadPath } from '../../workspaces/services/factoryPaths';
+import { stashHandoffFiles } from '@mastra/playground-ui/domains/factory/session/thread/chat/services/handoffFiles';
+import type { FactoryProject } from '../../workspaces/services/github';
 import { createUserSession, getUserSession } from '../../workspaces/services/user-sessions';
-import { itemSessionSpec } from '../boardItems';
+import { itemSessionSpec } from '@mastra/playground-ui/domains/factory';
 import { startFactoryRun } from '../services/workItems';
-import type { WorkItem } from '../services/workItems';
+import type { WorkItem } from '@internal/factory-contract';
 
-type ResolvedRepository = Extract<WorkItemSessionRepository, { status: 'resolved' }>;
+interface CardStart {
+  factory: FactoryProject;
+  item: WorkItem;
+  repository: Extract<WorkItemSessionRepository, { status: 'resolved' }>;
+}
 
 /** Creates without a session id, so the server reuses the person's session on the card's branch, e.g. one whose start failed. */
 export function useStartCardSessionFromDraft(
-  item: WorkItem,
+  factory: FactoryProject | undefined,
+  item: WorkItem | undefined,
   sessionRepository: WorkItemSessionRepository | undefined,
-): DraftSessionStart {
+): DraftSessionStart & { ownsSession: (sessionId: string) => boolean } {
   const { baseUrl } = useChatSessionContext();
-  const { activeModelId, defaultModelId } = useChatModels();
-  const { override: thinkingLevelOverride } = useChatThinking();
-  const { factoryId } = useParams<{ factoryId: string }>();
+  const { activeModelId, selection } = useChatModels();
+  const { localUser, failLocalUser } = useChatTranscript();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const resolved = sessionRepository?.status === 'resolved' ? sessionRepository : undefined;
+  const continueIntoThread = useContinueIntoThread();
+  const [createdSessionId, setCreatedSessionId] = useState<string>();
+  const target: CardStart | undefined =
+    factory && item && sessionRepository?.status === 'resolved'
+      ? { factory, item, repository: sessionRepository }
+      : undefined;
 
   const startSession = useMutation({
-    mutationFn: async ({ factoryId, repository }: { factoryId: string; repository: ResolvedRepository }) => {
+    mutationFn: async ({ factory, item, repository }: CardStart) => {
       const metadata = item.workItem ? {} : (item.metadata ?? {});
       const { branch, threadTitle } = itemSessionSpec(item);
       const { sessionId } = await createUserSession(baseUrl, repository.projectRepositoryId, { branch });
-      await startFactoryRun(baseUrl, factoryId, {
+      setCreatedSessionId(sessionId);
+      await startFactoryRun(baseUrl, factory.id, {
         sessionId,
         threadTitle,
         kickoffKey: crypto.randomUUID(),
@@ -48,25 +58,27 @@ export function useStartCardSessionFromDraft(
           input: { source: item.source, sourceKey: item.sourceKey, title: item.title, url: null, metadata },
         },
       });
-      // Read after the start: binding the card decides which memory resource the session works on.
       return getUserSession(baseUrl, sessionId);
     },
-    onSettled: (_session, _error, { factoryId }) =>
-      queryClient.invalidateQueries({ queryKey: queryKeys.workItems(factoryId) }),
+    onSettled: (_session, _error, { factory }) =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.workItems(factory.id) }),
   });
 
   const start: DraftSessionStart['start'] = async ({ prompt, files }) => {
-    if (!factoryId || !resolved) {
+    if (!target) {
       throw new Error('Could not create the session. Reload the page and try again.');
     }
     if (!activeModelId) {
       throw new Error('Session configuration is not ready. Try again.');
     }
-    const session = await startSession.mutateAsync({ factoryId, repository: resolved }).catch((error: unknown) => {
+    const shownMessageId = localUser(prompt, false, files);
+    const session = await startSession.mutateAsync(target).catch((error: unknown) => {
+      failLocalUser(shownMessageId);
       const message = error instanceof Error ? error.message : 'Session creation failed';
       throw new Error(`Could not create the session: ${message}. Try again.`, { cause: error });
     });
     const { sessionId } = session;
+    const factoryId = target.factory.id;
     queryClient.setQueryData(queryKeys.userSession(sessionId), session);
     addCachedSession(queryClient, factoryId, session);
     void invalidateSessionQueries(queryClient, factoryId);
@@ -76,15 +88,16 @@ export function useStartCardSessionFromDraft(
       [],
     );
     stashHandoffFiles(sessionId, files);
-    const draftKeepsServerDefaults = activeModelId === defaultModelId && !thinkingLevelOverride;
-    void navigate(threadPath(factoryId, { sessionId, threadId: sessionId }), {
-      replace: true,
-      state: startPromptHandoff(sessionId, prompt, {
-        modelId: draftKeepsServerDefaults ? undefined : activeModelId,
-        thinkingLevel: thinkingLevelOverride,
-      }),
-    });
+    continueIntoThread(
+      { sessionId, threadId: sessionId },
+      startPromptHandoff(sessionId, prompt, { shownMessageId, modelSelection: selection }),
+    );
   };
 
-  return { ready: resolved !== undefined && !startSession.isPending, start };
+  return {
+    ready: target !== undefined && (startSession.isIdle || startSession.isError),
+    // A failed Start may already have bound the card to its session; the draft stays to show the failure.
+    ownsSession: sessionId => startSession.isPending || sessionId === createdSessionId,
+    start,
+  };
 }

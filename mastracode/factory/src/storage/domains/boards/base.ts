@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import {
+  MAX_INTAKE_ROUTES_PER_BOARD,
+  arrivalKinds,
+  currentRuleGroup,
+  DEFAULT_ROUTE_EVENTS,
+  deriveIntakeOrder,
+  kindsTakenWhole,
+  reconcileIntakeOrder,
+  routeEventsProblem,
+} from '@internal/factory-contract';
+import type { ArrivalKind, RouteArrivals, RouteEvent, RuleGroup, FactoryPhaseTool } from '@internal/factory-contract';
+
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
-
-import { arrivalKinds, DEFAULT_ROUTE_EVENTS, routeEventsProblem } from '../../../boards/board-events.js';
-import type { ArrivalKind, RouteArrivals, RouteEvent } from '../../../boards/board-events.js';
-import type { FactoryPhaseTool } from '../../../boards/define-board.js';
-import { deriveIntakeOrder, kindsTakenWhole, reconcileIntakeOrder } from '../../../boards/intake-order.js';
 import {
   DEFAULT_INTAKE_ROUTES,
   LINKED_PULL_REQUEST_ROUTE_KEY,
   RETIRED_JOIN_ROUTE,
 } from '../../../boards/work-routes.js';
-import { currentRuleGroup } from '../../../rules/rule-group.js';
-import type { RuleGroup } from '../../../rules/rule-group.js';
 import type { RetiredAutomationSettings } from '../projects/base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
@@ -33,8 +38,10 @@ export interface StoredBoardScope {
 
 export type StoredPhaseKind = 'resting' | 'working' | 'terminal';
 
-/** Who runs a working phase. Factory runs every phase with its code agent. */
+/** Who runs a working phase, and with what. */
 export interface StoredPhaseRunner {
+  /** The agent that runs the phase; omitted means Factory's code agent. */
+  agentId?: string;
   skill?: string;
   context?: string;
   instructions?: string;
@@ -62,6 +69,15 @@ export interface StoredPhaseInput {
   exitTool?: StoredPhaseExitTool | null;
   /** Factory tools the phase grants the session working the card there. */
   tools?: FactoryPhaseTool[] | null;
+  /** On a working phase, the outcomes its session may report; unset means one per next phase. */
+  outcomes?: StoredPhaseOutcome[] | null;
+}
+
+/** An outcome a working phase's session may report, and the next phase it sends the card to. */
+export interface StoredPhaseOutcome {
+  key: string;
+  label: string;
+  to: string;
 }
 
 /** A board as it is written. Phase order is significant: the first phase is where cards start. */
@@ -84,6 +100,7 @@ export interface StoredPhaseRecord {
   autoStartWhen: RuleGroup | null;
   exitTool: StoredPhaseExitTool | null;
   tools: FactoryPhaseTool[] | null;
+  outcomes: StoredPhaseOutcome[] | null;
 }
 
 export interface StoredBoardRecord {
@@ -178,6 +195,12 @@ export interface StoredIntakeRouteInput {
   on?: RouteEvent[];
   /** Writes the route as 0.28 did, moving cards on `pull_request.opened` and filing none: how a deleted one is restored. */
   pullRequestOpenedMovesOnly?: true;
+  /**
+   * Writes the route as one stored before rules decided outsiders' pull requests, whose card moves
+   * skip an outside author's pull request: how a deleted one is restored. `false` lets them match
+   * (what every new route gets); on an update, only an explicit `false` clears the gate.
+   */
+  outsiderPullRequestsGated?: boolean;
 }
 
 export interface StoredIntakeRouteRecord {
@@ -195,6 +218,12 @@ export interface StoredIntakeRouteRecord {
    * names that event and only moves cards on it, as it always has. Writing `on` again clears it.
    */
   pullRequestOpenedMovesOnly?: true;
+  /**
+   * Set on a route stored before rules decided outsiders' pull requests: its card moves skip an
+   * outside author's pull request unless its `when` tests `pullRequest.trusted`, as they always
+   * have. Edits never change it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
+   */
+  outsiderPullRequestsGated?: true;
   revision: number;
   createdBy: string;
   createdAt: Date;
@@ -215,7 +244,7 @@ export type StoredBoardErrorCode =
   | 'invalid_intake_cursor';
 
 /** A board's most intake routes. */
-export const MAX_INTAKE_ROUTES_PER_BOARD = 100;
+export { MAX_INTAKE_ROUTES_PER_BOARD };
 
 /**
  * How an arrival was decided; `rule_skipped` warns that a card-move rule matched but its target
@@ -349,6 +378,7 @@ interface PhaseRow extends Record<string, unknown> {
   auto_start_when: RuleGroup | null;
   exit_tool: StoredPhaseExitTool | null;
   tools: FactoryPhaseTool[] | null;
+  outcomes?: StoredPhaseOutcome[] | null;
 }
 
 interface IntakeRouteRow extends Record<string, unknown> {
@@ -366,6 +396,8 @@ interface IntakeRouteRow extends Record<string, unknown> {
   join_closed_issue: boolean | null;
   /** Null on rows written before `pull_request.opened` filed pull requests: there it only moves a card. */
   opened_files_pull_requests?: boolean | null;
+  /** Null on rows written before rules decided outsiders' pull requests: their card moves skip them. Written since: true restores that gate, false (every new route) lets them match. */
+  outsider_pull_requests_gated?: boolean | null;
   move_to_board_key: string | null;
   revision: number;
   created_by: string;
@@ -461,6 +493,7 @@ function toPhaseRecord(row: PhaseRow): StoredPhaseRecord {
       ? { ...row.exit_tool, autoApproveWhen: currentRuleGroup(row.exit_tool.autoApproveWhen) }
       : row.exit_tool,
     tools: row.tools ?? null,
+    outcomes: row.outcomes ?? null,
   };
 }
 
@@ -1178,6 +1211,9 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         ...(patch.name !== undefined && { name: patch.name }),
         ...(patch.enabled !== undefined && { enabled: patch.enabled }),
         ...(patch.when !== undefined && { when_condition: patch.when }),
+        // Only an explicit `false` lets outsiders' pull requests match: no other edit, Undo
+        // included, may quietly widen an older rule onto outside authors' pull requests.
+        ...(patch.outsiderPullRequestsGated === false && { outsider_pull_requests_gated: false }),
         ...(patch.target !== undefined && {
           board_key: patch.target.boardKey,
           phase_key: patch.target.phaseKey ?? null,
@@ -1476,6 +1512,7 @@ async function insertPhases(ops: FactoryStorageOps, scope: StoredBoardScope, inp
       auto_start_when: phase.autoStartWhen ?? null,
       exit_tool: phase.exitTool ?? null,
       tools: phase.tools?.length ? phase.tools : null,
+      outcomes: phase.outcomes?.length ? phase.outcomes : null,
     });
   }
 }
@@ -1554,6 +1591,7 @@ function toIntakeRouteRecord(row: IntakeRouteRow): StoredIntakeRouteRecord {
     },
     on: routeEvents(row),
     ...(routeArrivals(row).pullRequestOpenedMovesOnly && { pullRequestOpenedMovesOnly: true as const }),
+    ...(row.outsider_pull_requests_gated !== false && { outsiderPullRequestsGated: true as const }),
     revision: row.revision,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -1690,6 +1728,7 @@ async function insertIntakeRoute(
     on_events: route.input.on ?? null,
     join_closed_issue: route.input.target.joinClosedIssue ?? false,
     opened_files_pull_requests: route.input.pullRequestOpenedMovesOnly ? null : true,
+    outsider_pull_requests_gated: route.input.outsiderPullRequestsGated === true,
     move_to_board_key: route.input.target.moveToBoardKey ?? null,
     revision: 1,
     created_by: route.actor,

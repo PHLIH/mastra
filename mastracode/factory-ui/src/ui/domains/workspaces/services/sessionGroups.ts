@@ -1,18 +1,14 @@
-import {
-  SESSION_ROW_GROUP_BYS,
-  SESSION_ROW_STATUSES,
-  sessionRowGroupKeys,
-} from '@mastra/factory/session/session-row-query';
+import { SESSION_ROW_GROUP_BYS, SESSION_ROW_STATUSES, sessionRowGroupKeys } from '@internal/factory-contract';
 import type { DropdownMenuRadioOption } from '@mastra/playground-ui/components/DropdownMenu';
 
 import type { InstalledBoardInfo } from '../../../../api/types';
-import { orderedBoards } from '../../factory/boardCatalog';
+import { orderedBoards } from '@mastra/playground-ui/domains/factory';
 import { SESSION_STATUS_LABELS } from './sessionRows';
 import type { SessionListRow, SessionOwner } from './sessionRows';
 
 export type SessionGroupBy = (typeof SESSION_ROW_GROUP_BYS)[number];
 
-export const DEFAULT_SESSION_GROUP_BY: SessionGroupBy = 'board';
+export const DEFAULT_SESSION_GROUP_BY: SessionGroupBy = 'none';
 
 export const SESSION_GROUP_BY_LABELS: Record<SessionGroupBy, string> = {
   board: 'Board',

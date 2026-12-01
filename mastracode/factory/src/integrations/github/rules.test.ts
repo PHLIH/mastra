@@ -1,6 +1,9 @@
+import { FACTORY_GITHUB_EVENTS, workItemBranch, workItemBranchSource } from '@internal/factory-contract';
+import type { ExternalWorkItemSource, FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleItemContext } from '@internal/factory-contract';
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DispatcherBoardEngine } from '../../board-engine/engine.js';
 import {
   boardRegistryOf,
   createBoardRegistry,
@@ -14,17 +17,16 @@ import { DEFAULT_INTAKE_ROUTES, LINKED_PULL_REQUEST_ROUTE, PULL_REQUEST_INTAKE_R
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryStartCoordinator } from '../../rules/start-coordinator.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
-import { FACTORY_GITHUB_EVENTS } from '../../rules/types.js';
-import type { FactoryGithubEventName, FactoryGithubRuleContext, FactoryRuleItemContext } from '../../rules/types.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
-import type { ExternalWorkItemSource } from '../../storage/domains/work-items/base.js';
 import {
   asProjectFromBeforeIntakeEvaluator,
   createFactoryStorageForTests,
   createIsolatedFactoryPostgresForTests,
   finishQueuedRunsForTests,
 } from '../../storage/test-utils.js';
-import { workItemBranch, workItemBranchSource } from '../../work-item-branch.js';
+import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
+import { relatedCardsIn } from '../../work-items/list-related-cards.js';
+import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
 import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules, resolveGithubRules } from './default-rules.js';
@@ -381,6 +383,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       factoryPullRequest?: boolean;
       pullRequest?: { state?: string; merged?: boolean };
       deliveries?: number;
+      stage?: string;
     }) {
       const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
         'read',
@@ -401,7 +404,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             url: 'https://github.com/acme/repo/issues/42',
           },
           title: 'Issue 42',
-          stages: ['execute'],
+          stages: [input.stage ?? 'execute'],
           sessions: {},
           metadata: {},
         },
@@ -478,10 +481,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
         results.push(await service.ingest(delivery));
       }
-      const messages = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
-        record => record.decision.type === 'sendMessage',
-      );
-      return { results, messages, workItemId: work.item.id };
+      const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+      const messages = decisions.filter(record => record.decision.type === 'sendMessage');
+      const moves = decisions.filter(record => record.decision.type === 'transition');
+      return { results, messages, moves, workItemId: work.item.id };
     }
 
     it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
@@ -495,6 +498,22 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             priority: 'high',
             idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
             message: expect.stringContaining('#pullrequestreview-99'),
+          }),
+        }),
+      ]);
+    });
+
+    it('moves the card back to Building when the verdict lands while it rests in Review', async () => {
+      const { messages, moves, workItemId } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
+      expect(messages).toEqual([]);
+      expect(moves).toEqual([
+        expect.objectContaining({
+          workItemId,
+          decision: expect.objectContaining({
+            type: 'transition',
+            stage: 'execute',
+            idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
+            message: expect.objectContaining({ role: 'work', text: expect.stringContaining('#pullrequestreview-99') }),
           }),
         }),
       ]);
@@ -714,6 +733,27 @@ describe('GithubRules', () => {
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions).toHaveLength(1);
     expect(decisions[0]?.decision).toMatchObject({ type: 'transition', board: 'work', stage: 'canceled' });
+  });
+
+  it('keeps the first decision when a later delivery returns the same idempotency key', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write', {
+      issueClosed: () => ({ type: 'transition', board: 'work', stage: 'canceled', idempotencyKey: 'stable-close-key' }),
+    });
+    await createLinkedIssue(workItems, project.id);
+    const service = new GithubRules({
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'custom-github-v2',
+    });
+    await expect(service.ingest(issueClosed('delivery-1', 'completed'))).resolves.toEqual({ status: 'committed' });
+    await expect(service.ingest(issueClosed('delivery-2', 'completed'))).resolves.toEqual({ status: 'committed' });
+    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    expect(decisions.map(decision => decision.idempotencyKey)).toEqual(['stable-close-key']);
   });
 
   it('records disabled ingress without decisions and still evaluates unrelated events', async () => {
@@ -1378,6 +1418,7 @@ describe('GithubRules', () => {
 
     const controller = {
       queryThreadById: vi.fn(async () => null),
+      listActiveThreadRuns: vi.fn(() => []),
       createSession: vi.fn(async ({ id, threadId }: { id: string; threadId: string }) => makeSession(id, threadId)),
       getSession: vi.fn(async (sessionId: string) => sessions.get(sessionId)),
     };
@@ -1389,7 +1430,12 @@ describe('GithubRules', () => {
       branch: 'factory/issue-42',
       baseBranch: 'main',
     });
-    const coordinator = new FactoryStartCoordinator(controller as never, workItems, transitionService, sourceControl);
+    const coordinator = new FactoryStartCoordinator(
+      controller as never,
+      workItems,
+      new DispatcherBoardEngine({ transitionService, workItems, boards: createTriageWorkRegistry() }),
+      sourceControl,
+    );
     const primeCredentials = vi.fn(async () => {});
     const dispatcher = new FactoryDecisionDispatcher({
       controller: controller as never,
@@ -2863,7 +2909,12 @@ describe('GithubRules', () => {
       branch: 'factory/issue-42',
       baseBranch: 'main',
     });
-    const coordinator = new FactoryStartCoordinator(controller as never, workItems, transitionService, sourceControl);
+    const coordinator = new FactoryStartCoordinator(
+      controller as never,
+      workItems,
+      new DispatcherBoardEngine({ transitionService, workItems, boards: createTriageWorkRegistry() }),
+      sourceControl,
+    );
     const prepared = await coordinator.prepare({
       orgId: 'org-1',
       userId: 'user-1',
@@ -4492,11 +4543,12 @@ describe('GithubRules issue labels', () => {
       const events = (await workItems.listDeferredDecisions('org-1', project.id, { workItemId: card.id }))
         .filter(entry => entry.decision.type === 'routeEvent')
         .map(entry => entry.decision.event);
-      // On an issue card the event names the pull request that changed and that pull request's trust.
+      // On an issue card the event names the pull request that changed and that pull request's
+      // trust; the maintainer who made the change is the event's actor either way.
       const pullRequest =
         where === 'own card'
-          ? { pullRequestTrusted: false }
-          : { pullRequest: 'pull-request:github:10:pull-request:17', pullRequestTrusted: true };
+          ? { pullRequestTrusted: false, actorTrusted: true }
+          : { pullRequest: 'pull-request:github:10:pull-request:17', pullRequestTrusted: true, actorTrusted: true };
       expect(events).toEqual([
         { type: 'pull_request.updated', labels: { added: ['ready'], removed: [] }, ...pullRequest },
         { type: 'pull_request.updated', assignees: { added: [], removed: ['ada'] }, ...pullRequest },
@@ -5183,12 +5235,44 @@ describe('GithubRules with outside work in Intake', () => {
       const [transition] = decisions.filter(entry => entry.decision.type === 'transition');
       expect(transition).toMatchObject({ status: 'succeeded', decision: { board: 'work', stage: 'pr-review' } });
       expect(item?.stages).toEqual(['pr-review']);
-      // The pusher is a maintainer, but the routes' `pullRequest.trusted` is the pull request's author.
+      // The routes' `pullRequest.trusted` is the pull request's author; the pusher is a
+      // maintainer, and run approval reads the pusher.
       expect(transition?.decision.event).toEqual({
         type: 'pull_request.synchronized',
         pullRequestTrusted: 'authorTrusted' in metadata && metadata.authorTrusted,
+        actorTrusted: true,
       });
+      // The maintainer's push vouches for the re-review: it is released, never parked for a
+      // second approval, whoever wrote the pull request.
+      const reviews = decisions.filter(entry => entry.decision.type === 'invokeSkill');
+      expect(reviews).toHaveLength(1);
+      expect(reviews[0]!.status).not.toBe('proposed');
     });
+
+    // A maintainer asking Factory to review is the same vouch: the review they ask for starts,
+    // whoever wrote the pull request and wherever its card sits.
+    it.each(['intake', 'done'] as const)(
+      `reviews ${author}'s pull request from %s when a maintainer asks`,
+      async stage => {
+        const { deliver } = await setupCard({ permission: 'write', source: 'pull-request', stage, metadata });
+        const { decisions, item } = await deliver({
+          event: 'pull_request',
+          deliveryId: 'delivery-review-request',
+          payload: {
+            action: 'review_requested',
+            installation: { id: 7 },
+            repository: { id: 10, full_name: 'acme/repo' },
+            sender: { login: 'maintainer' },
+            requested_reviewer: { login: 'factory-app[bot]' },
+            pull_request: { number: 17, title: 'PR 17', html_url: 'https://github.com/acme/repo/pull/17' },
+          },
+        });
+        expect(item?.stages).toEqual(['pr-review']);
+        const reviews = decisions.filter(entry => entry.decision.type === 'invokeSkill');
+        expect(reviews).toHaveLength(1);
+        expect(reviews[0]!.status).not.toBe('proposed');
+      },
+    );
 
     // Triage runs once: a comment on a card a person moved to Triage starts nothing, whoever wrote it.
     it(`does not re-triage ${author}'s issue a person moved to Triage when someone comments`, async () => {
@@ -7711,6 +7795,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       ]);
     });
 
+    it("files a pull request fixing two issues on the first one's card and links the other card to it", async () => {
+      const h = await harness('write');
+      const first = await h.issueCard(42, 'intake');
+      const second = await h.issueCard(43, 'intake');
+
+      await h.ingest(openedPullRequest(17, 'Fixes #42\nFixes #43'));
+
+      const cards = await h.cards();
+      const holder = cards.find(card => card.id === first.id)!;
+      const linked = cards.find(card => card.id === second.id)!;
+      expect(sourceTypes(holder)).toEqual(['issue', 'pull-request']);
+      expect(holder.workItem.sources[1]!.metadata).toMatchObject({ closesWorkItemIds: [second.id] });
+      expect(sourceTypes(linked)).toEqual(['issue']);
+      const closing = closingLinksIn(cards);
+      expect(closing.hasPullRequest(linked)).toBe(true);
+      expect(matchesSearch(closing.search(linked), searchTerms('17'))).toBe(true);
+      expect(relatedCardsIn(cards)(linked).map(card => card.id)).toEqual([first.id]);
+      expect(relatedCardsIn(cards)(holder).map(card => card.id)).toEqual([second.id]);
+    });
+
     it("links an outsider's \"Fixes #42\" pull request to issue 42's card, untrusted, and moves or runs nothing", async () => {
       const h = await harness('read');
       const issue = await h.issueCard(42, 'intake');
@@ -7764,18 +7868,35 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       operator: 'AND',
       conditions: [{ field: 'pullRequest.trusted', operator: 'equals', value: false }],
     };
-    // A project set up before pull requests linked keeps "Pull requests go to Review" as it stored
-    // it. For an outsider's linked pull request a card-move rule counts only if it tests the pull
-    // request's trust; one that doesn't never moves the issue's card.
+    const trustedOnly: RuleGroup = {
+      operator: 'AND',
+      conditions: [{ field: 'pullRequest.trusted', operator: 'equals', value: true }],
+    };
+    // A card-move rule decides outsiders' pull requests itself: one meant only for maintainers says
+    // so with a `pullRequest.trusted` condition. Only a rule stored before rules decided
+    // (`outsider_pull_requests_gated` NULL) keeps the old gate: there an outsider's linked pull
+    // request moves the issue's card only by a rule that tests the pull request's trust.
     it.each([
-      ['an outsider', 'read', 'testing nothing', null, ['intake']],
-      ['an outsider', 'read', 'testing the repository', repositoryIsAcme, ['intake']],
-      ['a maintainer', 'write', 'testing nothing', null, ['pr-review']],
-      ['a maintainer', 'write', 'testing the repository', repositoryIsAcme, ['pr-review']],
-      ['an outsider', 'read', "testing for an outsider's pull request", outsidersOnly, ['pr-review']],
+      ['an outsider', 'read', 'testing nothing', null, false, ['pr-review']],
+      ['an outsider', 'read', 'testing the repository', repositoryIsAcme, false, ['pr-review']],
+      ['an outsider', 'read', 'testing for a trusted pull request', trustedOnly, false, ['intake']],
+      ['a maintainer', 'write', 'testing nothing', null, false, ['pr-review']],
+      ['a maintainer', 'write', 'testing the repository', repositoryIsAcme, false, ['pr-review']],
+      ['an outsider', 'read', "testing for an outsider's pull request", outsidersOnly, false, ['pr-review']],
+      ['an outsider', 'read', 'testing nothing, stored before rules decided', null, true, ['intake']],
+      ['an outsider', 'read', 'testing the repository, stored before rules decided', repositoryIsAcme, true, ['intake']],
+      ['a maintainer', 'write', 'testing nothing, stored before rules decided', null, true, ['pr-review']],
+      [
+        'an outsider',
+        'read',
+        "testing for an outsider's pull request, stored before rules decided",
+        outsidersOnly,
+        true,
+        ['pr-review'],
+      ],
     ] as const)(
       "puts issue 42's card for %s's (%s) linked pull request, by a stored Review rule %s (%j), in %j",
-      async (_author, permission, _rule, when, stages) => {
+      async (_author, permission, _rule, when, legacy, stages) => {
         const h = await harness(permission);
         const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
         const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
@@ -7787,7 +7908,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await h.storage.ops.updateMany(
           'factory_intake_routes',
           { ...where, name: PULL_REQUEST_INTAKE_ROUTE.name },
-          { when_condition: when },
+          // NULL is what a rule stored before the column existed reads as: it was never backfilled.
+          { when_condition: when, ...(legacy ? { outsider_pull_requests_gated: null } : {}) },
         );
         const issue = await h.issueCard(42, 'intake');
 
@@ -7800,6 +7922,48 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         // Factory leaves the stored rule as the project has it.
         const stored = (await h.boards.listIntakeRoutes(scope)).find(route => route.name === PULL_REQUEST_INTAKE_ROUTE.name);
         expect(stored?.when).toEqual(when);
+        expect(stored?.outsiderPullRequestsGated).toBe(legacy ? true : undefined);
+      },
+    );
+
+    // Moving the card is the rule's call; running Factory on the pull request's code is a
+    // person's. The review that moving an outsider's linked pull request into the auto-starting
+    // phase queues parks as a proposal for approval; a maintainer's is released on its own — no
+    // session is bound here, so the released run shows as a start attempt retrying, where the
+    // parked one never attempts at all.
+    it.each([
+      ['parks the review', 'an outsider', 'read', { status: 'proposed', attempts: 0, lastError: null }],
+      ['starts the review', 'a maintainer', 'write', { status: 'retry', failureCode: 'session_unavailable' }],
+    ] as const)(
+      "%s a stored Review rule testing nothing queues when %s's linked pull request moves issue 42's card into the auto-starting Review phase",
+      async (_what, _author, permission, expected) => {
+        const h = await harness(permission);
+        const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
+        const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
+        await h.boards.listIntakeRoutes(scope);
+        await h.storage.ops.updateMany('factory_intake_route_locks', where, {
+          seeded_defaults: DEFAULT_INTAKE_ROUTES.map(({ key }) => key).filter(key => key !== 'linked-pull-request'),
+        });
+        await h.storage.ops.deleteMany('factory_intake_routes', { ...where, name: LINKED_PULL_REQUEST_ROUTE.name });
+        await h.storage.ops.updateMany(
+          'factory_intake_routes',
+          { ...where, name: PULL_REQUEST_INTAKE_ROUTE.name },
+          { when_condition: null },
+        );
+        const issue = await h.issueCard(42, 'intake');
+
+        await h.ingest(openedPullRequest(17, 'Fixes #42'));
+        // The chain takes three passes: link the pull request, move the card, decide its review.
+        await h.dispatch();
+
+        expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['pr-review'] });
+        expect(await reviewsStarted(h, issue.id)).toEqual([
+          expect.objectContaining({
+            ...expected,
+            decision: expect.objectContaining({ role: 'review', skillName: 'factory-review' }),
+            approvedAt: null,
+          }),
+        ]);
       },
     );
 

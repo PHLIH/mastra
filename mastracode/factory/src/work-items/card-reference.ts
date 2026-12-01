@@ -1,4 +1,4 @@
-import type { WorkItemSourceRow } from '../storage/domains/work-items/work-item-schema.js';
+import type { WorkItemSourceRow } from '@internal/factory-contract';
 
 /**
  * What people paste to name an issue or pull request, turned into the key its card's source
@@ -36,7 +36,8 @@ export function isSourceReference(reference: string): boolean {
   return sourceKeyFromReference(reference) !== null || URL.test(reference.trim());
 }
 
-function normalizedUrl(url: string): string {
+/** A link without its query, its anchor, its trailing slashes or its case, which name no other issue or pull request. */
+export function normalizedUrl(url: string): string {
   return url
     .trim()
     .replace(/[?#].*$/, '')

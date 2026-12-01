@@ -1,10 +1,17 @@
 import { DEFAULT_INTAKE_ROUTES } from '@mastra/factory/boards/work-routes';
-import { cardRuleGroupSchema } from '@mastra/factory/rules/rule-group';
-import type { RuleGroup } from '@mastra/factory/rules/rule-group';
+import { cardRuleGroupSchema } from '@internal/factory-contract';
+import type { RuleGroup } from '@internal/factory-contract';
 import { describe, expect, it } from 'vitest';
 
-import { conditionFields, describeRule, intakeRouteFacts } from '../conditionFields';
-import { canNest, emptyRow, fromRule, toRule } from '../conditionTree';
+import {
+  conditionFields,
+  describeRule,
+  intakeRouteFacts,
+  canNest,
+  emptyRow,
+  fromRule,
+  toRule,
+} from '@mastra/playground-ui/domains/factory';
 
 // A Self-review start rule in use today: groups three levels deep, the most the server accepts.
 const selfReviewRule: RuleGroup = {
@@ -80,7 +87,7 @@ describe('condition rows', () => {
     );
     expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b)));
     expect(labels).toEqual(expect.arrayContaining(['Source', 'Has pull request']));
-    for (const gone of ['State', 'Integration', 'Provider', 'Source kind', 'Closed issue has a pull request']) {
+    for (const gone of ['State', 'Integration', 'Provider', 'Kind', 'Closed issue has a pull request']) {
       expect(labels).not.toContain(gone);
     }
   });
@@ -95,7 +102,7 @@ describe('condition rows', () => {
           { field: 'closedIssue.hasPullRequest', operator: 'equals', value: true },
         ],
       }),
-    ).toBe('Integration is GitHub and source kind is issue and closed issue has a pull request');
+    ).toBe('Integration is GitHub and kind is issue and closed issue has a pull request');
   });
 
   const CHANGES = ['event.labels.added', 'event.labels.removed', 'event.assignees.added', 'event.assignees.removed'];

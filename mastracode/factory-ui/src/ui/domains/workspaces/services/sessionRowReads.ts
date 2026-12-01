@@ -1,10 +1,10 @@
 import {
+  SESSION_ROW_ALL_SOURCES,
   SESSION_ROW_PINS_MAX,
   SESSION_ROW_WINDOW_MAX,
   SESSION_ROW_WINDOWS_MAX,
-} from '@mastra/factory/session/session-row-query';
-
-import type { SessionActivity, SessionRowsRequest, SessionRowsResponse } from '../../../../api/types';
+} from '@internal/factory-contract';
+import type { SessionRowsRequest, SessionRowsResponse } from '../../../../api/types';
 import { requestJson } from '../../factory/services/request';
 import type { SessionFiltersState } from './sessionFilters';
 import type { SessionGroupBy } from './sessionGroups';
@@ -33,6 +33,7 @@ export function sessionRowsRequest({
     owner: filters.owner,
     ...(filters.status === 'all' ? {} : { status: filters.status }),
     ...(filters.updated === 'all' ? {} : { updated: filters.updated }),
+    ...(filters.source === SESSION_ROW_ALL_SOURCES ? {} : { source: filters.source }),
     children,
     pin: [...pinned].slice(-SESSION_ROW_PINS_MAX).sort(),
     ...(open ? { open } : {}),
@@ -54,6 +55,7 @@ export function fetchSessionRows(
   const params = new URLSearchParams({ sort: request.sort, groupBy: request.groupBy, owner: request.owner });
   if (request.status) params.set('status', request.status);
   if (request.updated) params.set('updated', request.updated);
+  if (request.source) params.set('source', request.source);
   if (request.children) params.set('children', 'true');
   for (const id of request.pin) params.append('pin', id);
   if (request.open) params.set('open', request.open);
@@ -62,17 +64,6 @@ export function fetchSessionRows(
   }
   return requestJson<SessionRowsResponse>(
     `${baseUrl}/web/factory/projects/${encodeURIComponent(factoryProjectId)}/session-rows?${params}`,
-    { signal },
-  );
-}
-
-export function fetchSessionActivity(
-  baseUrl: string,
-  factoryProjectId: string,
-  signal?: AbortSignal,
-): Promise<SessionActivity> {
-  return requestJson<SessionActivity>(
-    `${baseUrl}/web/factory/projects/${encodeURIComponent(factoryProjectId)}/session-activity`,
     { signal },
   );
 }
