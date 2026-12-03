@@ -493,7 +493,7 @@ describe('durable preparation', () => {
     const agent: Agent = new Agent({
       id: 'concurrent-agent',
       name: 'Concurrent Agent',
-      // Each preparation reads its instructions once, after its scope is open and when it starts resolving the workspace.
+      // Each preparation reads its instructions once, after its scope is open and before it resolves the workspace.
       instructions: () => {
         instructionCalls++;
         if (instructionCalls === 2) secondPreparationStarted.resolve();
@@ -652,6 +652,40 @@ describe('durable preparation', () => {
     expect(Object.keys(registryEntry.tools)).toContain('mastra_workspace_write_file');
   });
 
+  it('resolves memory again after a route that changed while the last lookup was pending is restored', async () => {
+    const memories: Record<string, MockMemory> = { a: new MockMemory(), b: new MockMemory() };
+    const seen: unknown[] = [];
+    const agent: Agent = new Agent({
+      id: 'restored-route-agent',
+      name: 'Restored Route Agent',
+      instructions: 'You are a helpful assistant.',
+      model: createTextModel() as LanguageModelV2,
+      // Reads the route only after an await, so a write made meanwhile decides the result.
+      memory: async ({ requestContext }) => {
+        await Promise.resolve();
+        return memories[requestContext.get('route') as string]!;
+      },
+      // Two successive lookups during tool assembly. The route switches to b while the first one
+      // is pending, so it returns memory b; once it settled, the route goes back to a.
+      tools: async ({ requestContext }) => {
+        requestContext.set('lookup', 'first');
+        const first = agent.getMemory({ requestContext });
+        requestContext.set('route', 'b');
+        seen.push(await first);
+        requestContext.set('route', 'a');
+        seen.push(await agent.getMemory({ requestContext }));
+        return {};
+      },
+    });
+    const requestContext = new RequestContext();
+    requestContext.set('route', 'a');
+
+    await prepareForDurableExecution({ agent, messages: 'Hello', requestContext, options: { memory: memoryOptions } });
+
+    expect(seen[0]).toBe(memories.b);
+    expect(seen[1]).toBe(memories.a);
+  });
+
   it('assembles memory tools from the memory a tools function routed to', async () => {
     const memories: Record<string, MockMemory> = {
       a: new MockMemory(),
@@ -786,6 +820,50 @@ describe('durable preparation', () => {
         close();
       }
       expect(calls()).toBe(1);
+    });
+
+    // Known limit: a value changed and restored while a resolution is pending leaves no trace in
+    // the entries, so the result computed for the passing value is kept. Seeing it would need a
+    // write counter inside the request context.
+    it('does not see a value changed and restored while a resolution is pending', async () => {
+      const read = deferred();
+      const picked = deferred();
+      const settle = deferred();
+      const workspaces: Record<string, Workspace> = {
+        a: new Workspace({ id: 'workspace-a', filesystem: new LocalFilesystem({ basePath }) }),
+        b: new Workspace({ id: 'workspace-b', filesystem: new LocalFilesystem({ basePath }) }),
+      };
+      const agent = new Agent({
+        id: 'restored-while-pending-agent',
+        name: 'Restored While Pending Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: async ({ requestContext }) => {
+          await read.promise;
+          const workspace = workspaces[requestContext.get('tenant') as string];
+          picked.resolve();
+          await settle.promise;
+          return workspace;
+        },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('tenant', 'a');
+      const close = agent.__openPreparationScope(requestContext);
+      let second: unknown;
+      try {
+        const first = agent.getWorkspace({ requestContext });
+        // The resolver reads the passing value, then the original one comes back before it settles.
+        requestContext.set('tenant', 'b');
+        read.resolve();
+        await picked.promise;
+        requestContext.set('tenant', 'a');
+        settle.resolve();
+        await first;
+        second = await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      expect(second).toBe(workspaces.b);
     });
 
     // The entries a resolution is checked against are copied when it starts, so a write made
