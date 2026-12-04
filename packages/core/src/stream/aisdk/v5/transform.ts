@@ -7,7 +7,8 @@ import type {
 import type { LanguageModelV3FinishReason, LanguageModelV3Usage } from '@ai-sdk/provider-v6';
 import type { ModelMessage, ObjectStreamPart, TextStreamPart, ToolSet } from '@internal/ai-sdk-v5';
 import type { AIV5ResponseMessage } from '../../../agent/message-list';
-import type { ChunkType, LanguageModelUsage } from '../../types';
+import { truncateToolCallArgsText } from '../../../loop/shared/tool-call-arguments-error';
+import type { ChunkType, LanguageModelUsage, ToolCallArgsParseError } from '../../types';
 import { ChunkFrom } from '../../types';
 import { isUrlString } from './compat/content';
 import { DefaultGeneratedFile, DefaultGeneratedFileWithType } from './file';
@@ -243,13 +244,14 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
 
     case 'tool-call': {
       let toolCallInput: Record<string, any> | undefined = undefined;
+      let argsParseError: ToolCallArgsParseError | undefined = undefined;
 
       if (value.input) {
         const sanitized = sanitizeToolCallInput(value.input);
         if (sanitized) {
           try {
             toolCallInput = JSON.parse(sanitized);
-          } catch {
+          } catch (parseError) {
             // JSON.parse failed — attempt to repair common LLM JSON errors
             const repaired = tryRepairJson(sanitized);
             if (repaired) {
@@ -262,6 +264,14 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
                 inputLength: value.input.length,
               });
               toolCallInput = undefined;
+              // Keep the parser's reason with the call so the tool error can tell the model
+              // what was wrong. The excerpt is bounded and never written to logs.
+              const excerpt = truncateToolCallArgsText(value.input);
+              argsParseError = {
+                message: parseError instanceof Error ? parseError.message : String(parseError),
+                text: excerpt.text,
+                length: value.input.length,
+              };
             }
           }
         }
@@ -275,6 +285,7 @@ export function convertFullStreamChunkToMastra(value: StreamPart, ctx: { runId: 
           toolCallId: value.toolCallId,
           toolName: value.toolName,
           args: toolCallInput,
+          ...(argsParseError ? { argsParseError } : {}),
           providerExecuted: value.providerExecuted,
           providerMetadata: value.providerMetadata,
           ...((value as { observability?: unknown }).observability

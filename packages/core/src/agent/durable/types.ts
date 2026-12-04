@@ -43,6 +43,7 @@ import type {
   MastraOnFinishCallback,
   MastraStreamTransformOptions,
   StepTripwireData,
+  ToolCallArgsParseError,
 } from '../../stream/types';
 import type { ToolPayloadTransformMetadata } from '../../tools/payload-transform';
 import type {
@@ -479,6 +480,8 @@ export interface DurableToolCallInput {
   toolName: string;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
+  /** Parse failure diagnostics for an absent `args` (see `ToolCallPayload.argsParseError`). */
+  argsParseError?: ToolCallArgsParseError;
   /** Provider-specific metadata */
   providerMetadata?: SharedV2ProviderMetadata;
   /** Whether the tool was already executed by the provider */

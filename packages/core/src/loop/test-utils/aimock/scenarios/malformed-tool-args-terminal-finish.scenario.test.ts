@@ -22,7 +22,7 @@ import { SCENARIO_MODEL_ID } from '../types';
  */
 
 const TRUNCATED_ARGS = '{"query": "unfinished';
-const PARSE_ERROR = 'received invalid arguments';
+const PARSE_ERROR = 'were not valid JSON';
 
 // Chat-completions wire, so the scripted `finish_reason` reaches the loop as-is.
 function chatModel(llm: { url: string }) {

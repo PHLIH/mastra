@@ -218,6 +218,13 @@ const durableLLMOutputSchema = z.object({
       toolCallId: z.string(),
       toolName: z.string(),
       args: z.record(z.string(), z.any()).optional(),
+      argsParseError: z
+        .object({
+          message: z.string(),
+          text: z.string(),
+          length: z.number(),
+        })
+        .optional(),
       providerMetadata: z.record(z.string(), z.any()).optional(),
       providerExecuted: z.boolean().optional(),
       output: z.any().optional(),
@@ -2524,6 +2531,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       toolCallId: payload.toolCallId,
                       toolName: payload.toolName,
                       args: payload.args,
+                      argsParseError: payload.argsParseError,
                       providerMetadata: payload.providerMetadata,
                       providerExecuted: payload.providerExecuted,
                       output: payload.output,

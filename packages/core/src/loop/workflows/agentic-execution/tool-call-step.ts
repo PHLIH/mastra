@@ -65,6 +65,7 @@ import { withAgentWorkflowToolMarker } from '../../shared/steps/tool-result-comm
 import { ownToolCallSuspendData, resolveFrameworkSuspendedToolIdentity } from '../../shared/suspended-tool-run-id';
 import type { ResolvedSuspendedToolIdentity } from '../../shared/suspended-tool-run-id';
 import { TOOL_ABORT_NOTICE } from '../../shared/tool-abort-grace';
+import { buildInvalidToolCallArgumentsMessage } from '../../shared/tool-call-arguments-error';
 import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-transform';
 import { dehydrateStreamState } from '../../suspended-stream-state';
 import type { OuterLLMRun } from '../../types';
@@ -1166,7 +1167,10 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
           return {
             error: serializeToolError(
               new Error(
-                `Tool "${inputData.toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
+                buildInvalidToolCallArgumentsMessage({
+                  toolName: inputData.toolName,
+                  argsParseError: inputData.argsParseError,
+                }),
               ),
             ),
             ...inputData,

@@ -403,6 +403,23 @@ describe('convertFullStreamChunkToMastra', () => {
       }
     });
 
+    it('does not attach parse diagnostics when JSON repair succeeds', () => {
+      const chunk: StreamPart = {
+        type: 'tool-call',
+        toolCallId: 'call-repair-no-diagnostics',
+        toolName: 'create_item',
+        input: '{"name":"test","value":42,}',
+        providerExecuted: false,
+      };
+
+      const result = convertFullStreamChunkToMastra(chunk, { runId: 'test-run-123' });
+      expect(result?.type).toBe('tool-call');
+      if (result?.type === 'tool-call') {
+        expect(result.payload.args).toEqual({ name: 'test', value: 42 });
+        expect(result.payload.argsParseError).toBeUndefined();
+      }
+    });
+
     it('should repair JSON with trailing commas', () => {
       const chunk: StreamPart = {
         type: 'tool-call',
@@ -456,6 +473,61 @@ describe('convertFullStreamChunkToMastra', () => {
         expect(result.payload.args).toBeUndefined();
       }
       expect(errorSpy).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it('keeps the parse reason and raw argument text when JSON cannot be repaired', () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const input = '{"note": "half a sent';
+      let parseMessage = '';
+      try {
+        JSON.parse(input);
+      } catch (error) {
+        parseMessage = (error as Error).message;
+      }
+      const chunk: StreamPart = {
+        type: 'tool-call',
+        toolCallId: 'call-parse-error',
+        toolName: 'update_status',
+        input,
+        providerExecuted: false,
+      };
+
+      const result = convertFullStreamChunkToMastra(chunk, { runId: 'test-run-123' });
+      expect(result?.type).toBe('tool-call');
+      if (result?.type === 'tool-call') {
+        expect(result.payload.args).toBeUndefined();
+        expect(result.payload.argsParseError).toEqual({
+          message: parseMessage,
+          text: input,
+          length: input.length,
+        });
+        // The raw text is diagnostic context for the model, not a console log.
+        expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(input);
+      }
+      errorSpy.mockRestore();
+    });
+
+    it('bounds the raw argument excerpt while keeping the full length', () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const input = `{"payload":"${'x'.repeat(1200)}`;
+      const chunk: StreamPart = {
+        type: 'tool-call',
+        toolCallId: 'call-truncated-parse-error',
+        toolName: 'large_payload_tool',
+        input,
+        providerExecuted: false,
+      };
+
+      const result = convertFullStreamChunkToMastra(chunk, { runId: 'test-run-123' });
+      expect(result?.type).toBe('tool-call');
+      if (result?.type === 'tool-call') {
+        expect(result.payload.args).toBeUndefined();
+        expect(result.payload.argsParseError?.length).toBe(input.length);
+        expect(result.payload.argsParseError?.text).toHaveLength(500);
+        expect(result.payload.argsParseError?.text).toBe(input.slice(0, 500));
+        expect(result.payload.argsParseError?.message).toContain('JSON');
+      }
       errorSpy.mockRestore();
     });
 

@@ -224,6 +224,13 @@ export interface ToolCallPayload<TArgs = unknown, TOutput = unknown> {
   args?: TArgs & {
     __mastraMetadata?: MastraMetadata;
   };
+  /**
+   * Why `args` is absent: the model's argument text was not valid JSON and could not be
+   * repaired. `text` is a bounded excerpt of the raw text and `length` is its full length.
+   * Only set on calls that could not be parsed; the failed call is still replayed with `{}`
+   * for provider compatibility (#28099, #28332), and this diagnostic drives the tool error.
+   */
+  argsParseError?: ToolCallArgsParseError;
   /** True when the provider ran the tool itself (e.g. a provider-hosted search tool). */
   providerExecuted?: boolean;
   providerMetadata?: ProviderMetadata;
@@ -261,6 +268,15 @@ export interface ToolResultPayload<TResult = unknown, TArgs = unknown> {
   dynamic?: boolean;
   /** Partial provider-executed result (e.g. an in-progress image). A final, non-preliminary result always follows. */
   preliminary?: boolean;
+}
+
+export interface ToolCallArgsParseError {
+  /** Message from the JSON.parse (or repair) failure that rejected the raw arguments. */
+  message: string;
+  /** Raw argument text, truncated to a bounded excerpt when it was very long. */
+  text: string;
+  /** Full length of the raw argument text before truncation. */
+  length: number;
 }
 
 export type DynamicToolCallPayload = ToolCallPayload<any, any>;

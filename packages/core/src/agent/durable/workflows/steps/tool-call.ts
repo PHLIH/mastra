@@ -31,6 +31,7 @@ import {
 } from '../../../../loop/shared/suspended-tool-run-id';
 import type { ResolvedSuspendedToolIdentity } from '../../../../loop/shared/suspended-tool-run-id';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
+import { buildInvalidToolCallArgumentsMessage } from '../../../../loop/shared/tool-call-arguments-error';
 import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
 import { isMastraTimeoutError } from '../../../../loop/timeout';
 import {
@@ -139,6 +140,13 @@ const durableToolCallInputSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
   args: z.record(z.string(), z.any()).optional(),
+  argsParseError: z
+    .object({
+      message: z.string(),
+      text: z.string(),
+      length: z.number(),
+    })
+    .optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
@@ -902,7 +910,10 @@ export function createDurableToolCallStep() {
       if (args === null || args === undefined) {
         const error = serializeError(
           new Error(
-            `Tool "${toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
+            buildInvalidToolCallArgumentsMessage({
+              toolName,
+              argsParseError: typedInput.argsParseError,
+            }),
           ),
         );
         if (pubsub) {

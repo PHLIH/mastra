@@ -21,6 +21,15 @@ import { SCENARIO_MODEL_ID } from '../types';
  */
 
 const TRUNCATED_ARGS = '{"note": "half a sent';
+// The parser's own reason, which the tool error must carry to the model.
+const PARSE_REASON = (() => {
+  try {
+    JSON.parse(TRUNCATED_ARGS);
+    return '';
+  } catch (error) {
+    return (error as Error).message;
+  }
+})();
 
 // Pinned to a chat-completions provider that sends a replayed call's input as-is. The generic
 // OpenAI-compatible provider (as DeepSeek's) writes `arguments: JSON.stringify(input)`, which drops the key
@@ -122,7 +131,11 @@ describeForAllEngines('AIMock scenario: tool call with arguments that are not va
     const storedResult = (second.requests[0]!.body as any).messages.find(
       (m: any) => m.role === 'tool' && m.tool_call_id === 'call-status',
     );
-    expect(storedResult.content).toContain('received invalid arguments');
+    expect(storedResult.content).toContain('was not executed');
+    expect(storedResult.content).toContain(`(${TRUNCATED_ARGS.length} characters)`);
+    expect(storedResult.content).toContain(`(${PARSE_REASON})`);
+    expect(storedResult.content).toContain('placeholder, not what you sent');
+    expect(storedResult.content).toContain('half a sent');
   });
 
   it('does not run the tool', async () => {
@@ -130,7 +143,11 @@ describeForAllEngines('AIMock scenario: tool call with arguments that are not va
 
     expect(tool.executions).toBe(0);
     const toolMessage = (first.requests[1]!.body as any).messages.find((m: any) => m.role === 'tool');
-    expect(toolMessage.content).toContain('received invalid arguments');
+    expect(toolMessage.content).toContain('was not executed');
+    expect(toolMessage.content).toContain(`(${TRUNCATED_ARGS.length} characters)`);
+    expect(toolMessage.content).toContain(`were not valid JSON (${PARSE_REASON})`);
+    expect(toolMessage.content).toContain('The arguments shown for this call are a placeholder, not what you sent');
+    expect(toolMessage.content).toContain('half a sent');
     expect(first.chunks?.some(chunk => chunk.type === 'tool-error')).toBe(true);
   });
 
@@ -145,7 +162,7 @@ describeForAllEngines('AIMock scenario: tool call with arguments that are not va
     expect(first.chunks?.some(chunk => chunk.type === 'tool-call-approval')).toBe(false);
     expect(first.requests).toHaveLength(2);
     const toolMessage = (first.requests[1]!.body as any).messages.find((m: any) => m.role === 'tool');
-    expect(toolMessage.content).toMatch(/invalid arguments|validation/i);
+    expect(toolMessage.content).toMatch(/not valid JSON|validation/i);
     expect(await first.output.text).toBe('I could not update it.');
   });
 

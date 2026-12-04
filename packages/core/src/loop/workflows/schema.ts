@@ -189,6 +189,15 @@ export const toolCallInputSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
   args: z.record(z.string(), z.any()),
+  // Present when `args` is absent because the model's JSON could not be parsed. Carried to
+  // the tool error so the model sees the parse reason and a bounded raw excerpt (#32385).
+  argsParseError: z
+    .object({
+      message: z.string(),
+      text: z.string(),
+      length: z.number(),
+    })
+    .optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
   output: z.any().optional(),
